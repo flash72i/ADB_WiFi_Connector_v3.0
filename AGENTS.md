@@ -169,7 +169,7 @@ $zip = [System.IO.Compression.ZipFile]::Open(
 $zip.Dispose()
 ```
 
-Ожидается 192 записи, 133 971 211 байт (~128 МБ); в корне ZIP — `APP/`, лаунчер, `README-RU.md`,
+Ожидается 192 записи, 133 980 569 байт (~128 МБ); в корне ZIP — `APP/`, лаунчер, `README-RU.md`,
 `Uninstall.exe`. Никаких `Сохранения/`, `app.log`, `config.json` там быть не должно.
 
 ### 6.4. Финальный EXE
@@ -210,7 +210,7 @@ Copy-Item "$BIN\SetupTest.exe" $test -Force
 & $test /extract "$env:TEMP\adbwifi-check"
 ```
 
-Ожидается: 176 файлов, ~310 МБ, `APP\resources\app\package.json` с `"version": "3.0"`,
+Ожидается: 176 файлов, 325 198 555 байт (~310 МиБ), `APP\resources\app\package.json` с `"version": "3.0"`,
 `README-RU.md` с заголовком «версия 3.0». После проверки временную папку удалить.
 
 ## 7. Выпуск новой версии (например, 3.1)

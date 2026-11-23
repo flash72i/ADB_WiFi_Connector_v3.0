@@ -8,6 +8,9 @@ const net = require('net');
 
 let adbPath = null;
 let configOverride = null;
+// режим «не занимать ADB и USB»: пока включён, программа не запускает adb-сервер,
+// чтобы телефон оставался свободен для WebUSB и установки из браузера
+let released = false;
 
 function defaultAdbPath() {
   if (configOverride) return configOverride;
@@ -41,6 +44,11 @@ function shellJoin(args) { return args.map(shq).join(' '); }
 
 function run(args, opts = {}) {
   return new Promise((resolve) => {
+    if (released) return resolve({
+      ok: false,
+      code: 'ADB_RELEASED',
+      error: 'ADB отпущен: включён режим «Не занимать ADB и USB» (Настройки). Выключите его, чтобы снова работать с устройствами.'
+    });
     const exe = getAdbPath();
     if (!exe) return resolve({ ok: false, error: 'adb не найден. Укажите путь к adb.exe в настройках.', code: 'NO_ADB' });
     // ADB_MDNS=0 глушит mDNS-транспорт adb-сервера НАВСЕГДА (сервер наследует env первого клиента):
@@ -62,8 +70,25 @@ function run(args, opts = {}) {
   });
 }
 
-async function version() {
-  const r = await run(['version'], { timeout: 8000 });
+// Бинарный вывод: adb exec-out отдаёт байты без base64 и без текстовых искажений.
+// Нужен для иконок (PNG/WebP) — экономит ~33% трафика и работу на телефоне.
+function execOut(args, opts = {}) {
+  return new Promise((resolve) => {
+    if (released) return resolve({ ok: false, error: 'ADB отпущен', data: Buffer.alloc(0) });
+    const exe = getAdbPath();
+    if (!exe) return resolve({ ok: false, error: 'adb не найден', data: Buffer.alloc(0) });
+    const child = spawn(exe, args, { windowsHide: true, env: Object.assign({}, process.env, { ADB_MDNS_AUTO_CONNECT: '0' }) });
+    const chunks = [];
+    let err = '';
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} }, opts.timeout || 20000);
+    child.stdout.on('data', d => chunks.push(d));
+    child.stderr.on('data', d => { err += d.toString('utf8'); });
+    child.on('error', e => { clearTimeout(timer); resolve({ ok: false, error: e.message, data: Buffer.alloc(0) }); });
+    child.on('close', code => { clearTimeout(timer); resolve({ ok: code === 0, data: Buffer.concat(chunks), stderr: err }); });
+  });
+}
+
+async function version() {  const r = await run(['version'], { timeout: 8000 });
   if (!r.ok) return { ok: false, error: r.error || r.stderr, path: getAdbPath() };
   const m = r.stdout.match(/Android Debug Bridge version ([0-9.]+)/);
   return { ok: true, version: m ? m[1] : '?', path: getAdbPath() };
@@ -354,8 +379,18 @@ function tcpProbe(host, port, timeoutMs = 600) {
   });
 }
 
+// Включение режима сразу глушит adb-сервер: он держит USB-интерфейс телефона,
+// из-за чего браузер (WebUSB/WebADB) не может поставить приложение.
+function setReleased(v) {
+  released = !!v;
+  if (released) { try { killServer(); } catch (e) {} }
+  return released;
+}
+function isReleased() { return released; }
+
 module.exports = {
-  setAdbPath, getAdbPath, run, runSync, killServer, tcpProbe, portRangeScan, portScanFast, version, devices, modelName, connect, disconnect,
+  setAdbPath, getAdbPath, run, execOut, runSync, killServer, tcpProbe, portRangeScan, portScanFast, version, devices, modelName, connect, disconnect,
+  setReleased, isReleased,
   pair, mdnsServices, scanSubnet, shellCmd, shellRun, shq, shellJoin, screenshot, startRecord, pull,
   installApk, startLogcat, pingDevice
 };

@@ -50,6 +50,7 @@
   <button class="mi" id="m-show"><span class="ic">&#9632;</span>Показать окно</button>
   <div class="tray-device" id="tray-device">Проверяю…</div>
   <label class="tray-auto"><input type="checkbox" id="tray-auto"><span>Автоподключение</span></label>
+  <label class="tray-auto"><input type="checkbox" id="tray-release"><span>Не занимать ADB</span></label>
   <div class="sep"></div>
   <button class="mi" id="m-scan"><span class="ic">&#8635;</span>Сканировать сеть</button>
   <button class="mi" id="m-sett"><span class="ic">&#9881;</span>Настройки</button>
@@ -69,6 +70,7 @@
       const s = await a.trayState();
       if (!s || !s.ok) return;
       document.getElementById('tray-auto').checked = !!s.autoconnect;
+      document.getElementById('tray-release').checked = !!s.releaseAdb;
       const box = document.getElementById('tray-device');
       if (!s.devices || !s.devices.length) {
         box.textContent = 'Не подключено';
@@ -81,6 +83,9 @@
   }
   document.getElementById('tray-auto').addEventListener('change', async (event) => {
     await a.traySetAutoconnect(!!event.target.checked);
+  });
+  document.getElementById('tray-release').addEventListener('change', async (event) => {
+    await a.setSetting('releaseAdb', !!event.target.checked);
   });
   window.addEventListener('focus', refresh);
   refresh();

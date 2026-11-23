@@ -85,6 +85,7 @@
         <button class="btn btn-text" id="btn-usb-restart" data-tip="Найти USB-устройство телефона и перезагрузить порт, не отключая кабель. Помогает, когда телефон завис и перестал определяться. Windows запросит права администратора.">Перезагрузить USB-порт</button>
         <button class="btn btn-text" id="btn-help">Как подключить?</button>
         <label class="mic-check dev-auto" title="Автоматически выбирать единственное доступное устройство. При нескольких устройствах выберите нужное вручную."><input type="checkbox" id="dev-autoconnect"><span>Автоподключение</span></label>
+        <label class="mic-check dev-auto" title="Режим для работы с телефоном в других программах: приложение не запускает adb и не занимает USB, чтобы браузер, Android Studio или другой установщик могли подключиться к телефону. Включите на время работы с ними, потом выключите."><input type="checkbox" id="set-release-adb"><span>Не занимать ADB</span></label>
       </div>
 
       <div class="banner hidden" id="adb-banner">

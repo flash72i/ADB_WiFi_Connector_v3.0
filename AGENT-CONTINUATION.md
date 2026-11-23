@@ -37,6 +37,7 @@ tools/                  launcher.c, launcher.rc, patch-icon.js
   затем перезапустить приложение — Electron читает JS только при старте.
 - Полная пересборка приложения — по `README-BUILD.md`; на Windows проще собрать установщик
   вокруг уже готового `APP`.
+- Иконки приложений: три пути в `main.js` — быстрый растр по имени, adaptive-XML через `resources.arsc` с отрисовкой VectorDrawable в SVG, `android:icon` из манифеста; запасной путь — выкачка APK не больше 120 МБ. Разбор — в `apkicon.js` (`axmlAdaptiveRefs`, `vectorToSvg`, `adaptiveSvg`).
 - Пользовательские данные (`Сохранения/`: `config.json`, `history.json`, `favorites.json`, `saved.json`,
   `Мои команды.json`, `unlock.json`) в git не попадают никогда.
 
@@ -47,9 +48,9 @@ tools/                  launcher.c, launcher.rc, patch-icon.js
 
 Нормальные числа для версии 3.0:
 
-- payload: 192 записи, 133 971 211 байт;
-- финальный EXE: 134 211 363 байт (SHA-256 записывать и передавать пользователю);
-- распаковка `/extract`: 176 файлов, ~310 МБ; в `package.json` версия 3.0, нет `Сохранения`.
+- payload: 192 записи, 133 980 569 байт;
+- финальный EXE: 134 220 721 байт; SHA-256 `1938D80E2259D10FCD3F3F32590DDE3CF27931C82C1E327A2EFCD9C1FCDFCF76`;
+- распаковка `/extract`: 176 файлов, 325 198 555 байт (~310 МиБ); в `package.json` версия 3.0, нет `Сохранения`.
 
 Нужны только `csc.exe` из .NET Framework и `tar.exe` из System32. Inno Setup, NSIS и 7-Zip
 не используются — не устанавливать.

@@ -316,6 +316,7 @@ async function loadState() {
   if ($('#dev-autoconnect')) $('#dev-autoconnect').checked = !!state.config.autoconnect;
   $('#set-sounds').checked = state.config.sounds !== false;
   $('#set-autolast').checked = !!state.config.autolast;
+  $('#set-release-adb').checked = !!state.config.releaseAdb;
   snd.on = state.config.sounds !== false;
   $('#set-theme').value = state.config.theme || 'dark';
   await refreshAdbStatus();
@@ -323,6 +324,13 @@ async function loadState() {
 }
 
 async function refreshAdbStatus() {
+  // в режиме «не занимать ADB» сервер намеренно не запущен — это не ошибка
+  if (state && state.config && state.config.releaseAdb) {
+    const st = $('#adb-status');
+    if (st) { st.textContent = 'ADB отпущен'; st.setAttribute('data-tip', 'Включён режим «Не занимать ADB и USB» (Настройки)'); }
+    $('#adb-banner').classList.add('hidden');
+    return;
+  }
   const v = await window.api.adbVersion();
   if (v.ok) {
     // слово «adb» в левой панели убрано (по просьбе владельца) — остаётся только линия-разделитель
@@ -339,7 +347,7 @@ async function refreshAdbStatus() {
 /* ---------- ЕДИНОЕ активное устройство (R7/R8) ---------- */
 function onlineDevices() { return devices.filter(d => d.state === 'device'); }
 function isOnline(serial) { return isMtpSerial(serial) || onlineDevices().some(d => d.serial === serial); }
-// USB — это «голый» серийник (45081e2b). Беспроводные бывают двух видов:
+// USB — это «голый» серийник (0123456789abcdef). Беспроводные бывают двух видов:
 // IP:порт (192.0.2.42:5555) И mDNS-имя adb-<serial>-<suffix>._adb-tls-connect._tcp —
 // у mDNS двоеточия нет, из-за чего раньше ВСЕ Wi-Fi-устройства показывались как USB.
 function isUsb(serial) {
@@ -6560,7 +6568,9 @@ function appsRender() {
           + '<button class="btn btn-text btn-sm" data-appstop="' + esc(p) + '" data-tip="Остановить приложение на телефоне (am force-stop) — закроет все его процессы">■</button>'}
       <button class="btn btn-tonal btn-sm" data-appinfo="${esc(p)}">Свойства</button>
     </div>`;
-  }).join('') || '<div class="empty">Ничего не найдено</div>';
+  }).join('') || ('<div class="empty">' + (q
+    ? 'Ничего не найдено среди приложений основного профиля. Приложения рабочего профиля, клоны (двойные приложения) и ярлыки сайтов ADB не видит — попробуйте искать по имени пакета.'
+    : 'Приложений нет') + '</div>');
   $$('#apps-list [data-appinfo]').forEach(b => b.onclick = () => openAppInfo(b.dataset.appinfo));
   // «Запустить» прямо из списка — команда уходит на телефон, приложение открывается там
   $$('#apps-list [data-apprun]').forEach(b => b.onclick = async () => {
@@ -6733,7 +6743,7 @@ function sortMetaInfo(p) {
 const iconQueue = [];
 let iconRunning = 0;
 const iconInFlight = new Set();
-const ICON_CONCURRENCY = 4; // 
+const ICON_CONCURRENCY = 8; // 
 function queueIcons(pkgs) {
   iconQueue.length = 0;
   iconQueue.push(...pkgs);
@@ -7179,6 +7189,16 @@ $('#set-close-mode').onchange = e => window.api.setSetting('closeToTray', e.targ
   if ($('#dev-autoconnect')) $('#dev-autoconnect').onchange = e => window.api.setSetting('autoconnect', e.target.checked);
 $('#set-sounds').onchange = e => { snd.on = e.target.checked; window.api.setSetting('sounds', e.target.checked); };
 $('#set-autolast').onchange = e => window.api.setSetting('autolast', e.target.checked);
+/* «Не занимать ADB и USB»: отпускаем телефон для установки из браузера */
+$('#set-release-adb').onchange = async e => {
+  const on = e.target.checked;
+  const r = await window.api.setSetting('releaseAdb', on).catch(() => null);
+  if (!r || !r.ok) { e.target.checked = !on; return snack('Не удалось переключить режим ADB'); }
+  state = await window.api.getState();
+  refreshDevices();
+  refreshAdbStatus();
+  snack(on ? 'ADB отпущен: телефон свободен для установки из браузера' : 'ADB снова работает: устройства можно подключать');
+};
 /* MCP-агент — тумблер и аварийная остановка */
 $('#set-agent-enabled').onchange = async e => {
   const r = await window.api.agentSetEnabled(e.target.checked).catch(() => null);
@@ -7478,6 +7498,11 @@ function goPage(name, opts) {
       if (data.key === 'autoconnect' && $('#dev-autoconnect')) $('#dev-autoconnect').checked = !!data.value;
       if (data.key === 'autoreconnect' && $('#set-autoreconnect')) $('#set-autoreconnect').checked = !!data.value;
       if (data.key === 'autolast' && $('#set-autolast')) $('#set-autolast').checked = !!data.value;
+      if (data.key === 'releaseAdb' && $('#set-release-adb')) {
+        $('#set-release-adb').checked = !!data.value;
+        refreshAdbStatus();
+        refreshDevices();
+      }
       if (data.key === 'theme') applyTheme(data.value);
     });
   }

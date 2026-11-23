@@ -1,4 +1,4 @@
-﻿// main.js — главный процесс Electron: окно, трей, автостарт, IPC, adb-операции
+// main.js — главный процесс Electron: окно, трей, автостарт, IPC, adb-операции
 
 // Разбудить экран, свайпнуть вверх и ввести пароль (PIN/пароль) или нарисовать графический ключ
 async function unlockDevice(serial, opts) {
@@ -259,6 +259,7 @@ const DEFAULTS = {
 sounds: true,
   showPkgNames: false,  // приложения: показывать имена (false) или пакеты (true) — F11
   agentEnabled: false,  // управление программой через MCP-агента (Настройки)
+  releaseAdb: false,    // «Не занимать ADB и USB»: сервер не запускается, телефон свободен для браузера
   assocOn: IS_INSTALLED,
   shellextOn: IS_INSTALLED,
   modeInit: false,
@@ -281,7 +282,7 @@ let miniWin = null;   // отдельное окно установки APK (а�
 let playerWin = null; // отсоединяемый плеер — своё окно, можно двигать по всему экрану
 let playerClosing = false;
 
-const ALLOWED_SETTINGS = new Set(['adbPath', 'scrcpyPath', 'autostart', 'closeToTray', 'theme', 'scanOnStart', 'autoreconnect', 'autolast', 'autoconnect', 'sounds', 'favCmds', 'showPkgNames', 'agentEnabled']);
+const ALLOWED_SETTINGS = new Set(['adbPath', 'scrcpyPath', 'autostart', 'closeToTray', 'theme', 'scanOnStart', 'autoreconnect', 'autolast', 'autoconnect',   'sounds', 'favCmds', 'showPkgNames', 'agentEnabled', 'releaseAdb']);
 
 // трей создаётся лениво — в режиме «только установщик» его нет вовсе
 function ensureTray() {
@@ -487,7 +488,7 @@ function migrateSaves() {
     // перечитываем унаследованные настройки и применяем здесь же (migrated24 уже внутри)
     config = Object.assign({}, DEFAULTS, loadJson(CFG_FILE, {}));
     if (!config.migrated24) { config.autolast = false; config.autoreconnect = false; config.migrated24 = true; }
-    if (config.adbPath) adb.setAdbPath(config.adbPath);
+  if (config.adbPath) adb.setAdbPath(config.adbPath);
   }
   config.migrated25 = true; saveConfig();
 }
@@ -517,6 +518,8 @@ function loadAll() {
   history = loadJson(HIST_FILE, []);
   favorites = loadJson(FAV_FILE, []);
   if (config.adbPath) adb.setAdbPath(config.adbPath);
+  // сохранённый режим «не занимать ADB» применяем до первого опроса устройств
+  if (config.releaseAdb) adb.setReleased(true);
 }
 function saveConfig() { saveJson(CFG_FILE, config); }
 
@@ -1378,6 +1381,13 @@ function registerIpc() {
   ipcMain.handle('settings:set', async (_e, key, value) => {
     if (typeof key !== 'string' || !ALLOWED_SETTINGS.has(key)) return { ok: false, error: 'Недопустимый ключ настройки: ' + String(key).slice(0, 50) };
 if (key === 'autostart') return setAutostart(!!value);
+    if (key === 'releaseAdb') {
+      // режим «не занимать ADB и USB»: включение сразу останавливает сервер
+      adb.setReleased(!!value);
+      config.releaseAdb = !!value; saveConfig();
+      if (win && !win.isDestroyed()) win.webContents.send('setting:changed', { key, value: !!value });
+      return { ok: true, released: adb.isReleased() };
+    }
     config[key] = value; saveConfig();
     if (key === 'adbPath') adb.setAdbPath(value);
     if (key === 'agentEnabled') agentMcp.setEnabled(!!value);
@@ -1577,7 +1587,7 @@ if (key === 'autostart') return setAutostart(!!value);
       if (k && !out.some(o => o.host === k.host && o.port === k.port)) out.push({ host: k.host, port: k.port, label: k.label });
     }
     // ИМЯ УСТРОЙСТВА в результатах скана — из истории/избранного, из adb devices -l
-    // (там есть model:) и по аппаратному серийнику из mDNS-имени вида adb-45081e2b-XXXX.
+    // (там есть model:) и по аппаратному серийнику из mDNS-имени вида adb-0123456789abcdef-XXXX.
     // Сеть не трогаем лишний раз: для неподключённых устройств имя появится после подключения.
     const bySer = new Map();
     for (const h of history) if (h.model) bySer.set(h.host + ':' + h.port, h.model);
@@ -1589,7 +1599,7 @@ if (key === 'autostart') return setAutostart(!!value);
       if (mdl) modelByHw.set(String(d.serial || '').toLowerCase(), mdl);
       if (mdl && !bySer.has(d.serial)) bySer.set(d.serial, mdl);
     }
-    // mDNS-имя вида adb-45081e2b-XXXX содержит АППАРАТНЫЙ серийник: узнаём его у
+    // mDNS-имя вида adb-0123456789abcdef-XXXX содержит АППАРАТНЫЙ серийник: узнаём его у
     // подключённых устройств (getprop ro.serialno), чтобы имя было и у mDNS-строки
     await Promise.all((devs.list || []).filter(d => d.state === 'device').slice(0, 4).map(async d => {
       try {
@@ -3009,6 +3019,7 @@ $still = @($folder.Items() | Where-Object { $_.Name -eq $leaf }) | Select-Object
 
   /* ================= менеджер приложений ================= */
   ipcMain.handle('apps:list', async (_e, serial) => {
+    APK_PATHS.delete(serialTag(serial)); // список обновился — пути пересоберём
     // только реально установленные приложения. «Удалённые для пользователя»
     // (pm uninstall -k --user 0) в списках НЕ показываются — их больше нет на телефоне.
     const [u, s, d] = await Promise.all([
@@ -3314,6 +3325,46 @@ const map = {
   const labelsFile = serial => path.join(SAVE_DIR, 'labels-' + serialTag(serial) + '.json');
   function labelsLoad(serial) { return loadJson(labelsFile(serial), {}); }
   function labelsSave(serial, m) { saveJson(labelsFile(serial), m); }
+  // Один `pm list packages -f` на устройство вместо `pm path` для каждого приложения:
+  // путь к base.apk для сотен пакетов приходит одним вызовом и кэшируется на сессию.
+  const APK_PATHS = new Map(); // serialTag -> Map(pkg -> путь к APK)
+  async function apkPathsAll(serial) {
+    const key = serialTag(serial);
+    const hit = APK_PATHS.get(key);
+    if (hit) return hit;
+    const r = await adb.run(['-s', serial, 'shell', 'pm', 'list', 'packages', '-f'], { timeout: 30000 });
+    const m = new Map();
+    for (const line of (r.stdout || '').split(/\r?\n/)) {
+      const mm = line.match(/^package:(.+)=([^=]+)$/);
+      if (mm) m.set(mm[2].trim(), mm[1].trim());
+    }
+    // кэшируем и пустой результат: иначе каждый вызов иконки повторял бы pm list -f
+    APK_PATHS.set(key, m);
+    return m;
+  }
+  // Название приложения из APK без выкачивания всего файла: манифест (десятки КБ)
+  // и resources.arsc (~1 МБ) читаются с телефона через unzip и разбираются apkicon.js.
+  // Нужен из-за быстрого пути иконок: он забирал только картинку и возвращал label=null,
+  // поэтому в списке и в поиске оставалось имя из пакета (Vimo MediaPlayer → Videoplay3r).
+  async function apkLabelFast(serial, apkPath) {
+    try {
+      const apkicon = require('./apkicon.js');
+      // ОДИН вызов adb на название: манифест и resources.arsc идут с разделителем
+      // (в base64 символа «#» не бывает), вместо двух отдельных запусков
+      const cmd = 'unzip -p ' + adb.shq(apkPath) + ' AndroidManifest.xml | base64; echo "##AWCSEP##"; unzip -p ' + adb.shq(apkPath) + ' resources.arsc | base64';
+      const r = await adb.run(['-s', serial, 'shell', cmd], { timeout: 35000 });
+      const parts = (r.stdout || '').split('##AWCSEP##');
+      const manRaw = (parts[0] || '').replace(/\s+/g, '');
+      if (!r.ok || !manRaw) return null;
+      const attrs = apkicon.axmlAppAttrs(Buffer.from(manRaw, 'base64'));
+      if (attrs.labelStr) return attrs.labelStr;
+      if (!attrs.label) return null;
+      const arscRaw = (parts[1] || '').replace(/\s+/g, '');
+      if (!arscRaw) return null;
+      const s = apkicon.arscResolve(Buffer.from(arscRaw, 'base64'), attrs.label);
+      return s && !/^@|^res\//.test(s) ? s : null;
+    } catch (e) { return null; }
+  }
   const ICON_MEM = new Map(); // serialTag|pkg -> { dataUrl, label }
   const ICON_MEM_MAX = 500;
   function iconMemSet(k, v) {
@@ -3363,6 +3414,7 @@ const map = {
     });
   ipcMain.handle('apps:icon', async (_e, serial, pkg) => {
     try {
+      const apkicon = require('./apkicon.js');
       const memKey = serialTag(serial) + '|' + pkg;
       const hit = ICON_MEM.get(memKey);
       if (hit) return { ok: !!hit.dataUrl, dataUrl: hit.dataUrl, label: hit.label, cached: true };
@@ -3370,56 +3422,268 @@ const map = {
       if (iconFail.has(failKey)) return { ok: false, failed: true, label: labelsLoad(serial)[pkg] || null };
       const labels = labelsLoad(serial);
       const cachedLabel = labels[pkg] || null;
-      const p = await adb.run(['-s', serial, 'shell', 'pm', 'path', pkg], { timeout: 10000 });
-      const apkPaths = (p.stdout.match(/package:\S+/g) || []).map(x => x.slice(8)).filter(Boolean);
+      // путь к APK: из общего кэша `pm list packages -f`, а если пакета там нет — точечно
+      let apkPaths = [];
+      try { const base = (await apkPathsAll(serial)).get(pkg); if (base) apkPaths = [base]; } catch (e) {}
+      if (!apkPaths.length) {
+        const p = await adb.run(['-s', serial, 'shell', 'pm', 'path', pkg], { timeout: 10000 });
+        apkPaths = (p.stdout.match(/package:\S+/g) || []).map(x => x.slice(8)).filter(Boolean);
+      }
       if (!apkPaths.length) { iconFail.add(failKey); return { ok: false, label: cachedLabel }; }
       // у split-APK иконка часто лежит не в base.apk, а в split_config.xxhdpi.apk.
-      // Сначала пробуем density-split (он меньше), затем base. Это чинит иконки Яндекс Карт,
-      // Навигатора и других приложений, у которых base.apk без растровой иконки.
+      // Быстрый путь: сначала кэшированный base.apk, а если в нём иконки нет —
+      // уточняем ВСЕ пути через pm path (иначе Chrome и Яндекс Карты оставались без иконки).
+      const scanIcons = async (paths) => {
+        let best = null, weak = null;
+        const xmls = [];
+        for (const apk of paths) {
+          const list = await adb.run(['-s', serial, 'shell', 'unzip -l ' + adb.shq(apk)], { timeout: 20000 });
+          for (const line of (list.stdout || '').split(/\r?\n/)) {
+            const t = line.trim();
+            const m = t.match(/^(\d+)\s+\S+\s+\S+\s+(res\/(?:mipmap|drawable)[^/]*\/[^/]+\.(?:png|webp|jpe?g))$/i);
+            if (m) {
+              const size = parseInt(m[1], 10) || 0;
+              const name = m[2];
+              // имя важнее размера: иначе большой рекламный баннер «побеждал» иконку
+              let nameBonus = 0;
+              if (/ic_launcher|app_icon|launcher_icon|appicon/i.test(name)) nameBonus = 100;
+              else if (/^res\/[^/]+\/(?:icon|ic_app|ic_logo|app_logo)\.(?:png|webp|jpe?g)$/i.test(name)) nameBonus = 60;
+              let score = nameBonus;
+              if (/foreground|background|notification|exo_|google|splash|banner|logo_icon|monochrome/i.test(name)) score -= 200;
+              if (/(?:xxxhdpi|xxhdpi|xhdpi)/i.test(name)) score += 20;
+              score += Math.min(20, Math.round(size / 2048));
+              if (!best || score > best.score) best = { apk, name, size, score, nameBonus };
+              // запасной вариант, если adaptive-XML не отрисуется: foreground/старая иконка
+              if (!/monochrome|background/i.test(name) && /ic_launcher|app_icon/i.test(name) && (!weak || size > weak.size)) weak = { apk, name, size };
+              continue;
+            }
+            const x = t.match(/^(\d+)\s+\S+\s+\S+\s+(res\/(?:mipmap|drawable)[^/]*\/[^/]+\.xml)$/i);
+            if (x && /ic_launcher|app_icon|launcher/i.test(x[2])) xmls.push({ apk, name: x[2], size: parseInt(x[1], 10) || 0 });
+          }
+        }
+        return { best, weak, xmls };
+      };
+      // adaptive-иконка: в APK нет растра (Сбер) или лежит СТАРАЯ иконка (Яндекс Браузер),
+      // а актуальная собрана из vector XML. Тянем XML + resources.arsc и рисуем SVG.
+      const ARSC_MEM = new Map(); // serial|apk -> Buffer (файл 3-5 МБ, кэшируем)
+      const unzipEntry = async (apk, name) => {
+        try {
+          const r = await adb.execOut(['-s', serial, 'exec-out', 'unzip -p ' + adb.shq(apk) + ' ' + adb.shq(name)], { timeout: 25000 });
+          return r.ok && r.data && r.data.length > 32 ? r.data : null;
+        } catch (e) { return null; }
+      };
+      const arscOf = async (apk) => {
+        const k = serialTag(serial) + '|' + apk;
+        if (ARSC_MEM.has(k)) return ARSC_MEM.get(k);
+        const buf = await unzipEntry(apk, 'resources.arsc');
+        if (buf) {
+          if (ARSC_MEM.size >= 5) ARSC_MEM.delete(ARSC_MEM.keys().next().value);
+          ARSC_MEM.set(k, buf);
+        }
+        return buf;
+      };
+      const sniffMime = (buf, name) => {
+        if (buf && buf.length > 12) {
+          if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
+          if (buf[0] === 0xFF && buf[1] === 0xD8) return 'image/jpeg';
+          if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+        }
+        return /\.webp$/i.test(name || '') ? 'image/webp' : (/\.jpe?g$/i.test(name || '') ? 'image/jpeg' : 'image/png');
+      };
+      // fillColor/strokeColor могут ссылаться на gradient XML — без них иконка теряет цвет
+      const gradientsFor = async (apk, ax, arsc) => {
+        const gpaths = new Set();
+        try {
+          const walk = (n) => {
+            for (const a of n.attrs || []) {
+              if ((a.name === 'fillColor' || a.name === 'strokeColor') && a.type === 0x01) {
+                const v = apkicon.arscValue(arsc, a.data >>> 0);
+                if (v && v.type === 0x03 && /\.xml$/i.test(v.str)) gpaths.add(v.str);
+              }
+            }
+            for (const ch of n.children || []) walk(ch);
+          };
+          const tree = apkicon.parseAxml(ax);
+          if (tree) for (const ch of tree.children || []) walk(ch);
+        } catch (e) {}
+        const gmap = new Map();
+        for (const p of gpaths) { const d = await unzipEntry(apk, p); if (d) gmap.set(p, d); }
+        return gmap;
+      };
+      const renderAdaptive = async (apk, ax) => {
+        const refs = ax && apkicon.axmlAdaptiveRefs(ax);
+        if (!refs) return null;
+        const arsc = await arscOf(apk);
+        if (!arsc) return null;
+        const layerPath = (ref) => {
+          if (ref == null) return null;
+          if (typeof ref === 'string') return ref;
+          const v = apkicon.arscValue(arsc, ref >>> 0);
+          return v && v.type === 0x03 ? v.str : null;
+        };
+        let fgPath = layerPath(refs.foreground);
+        let bgPath = layerPath(refs.background);
+        let bgColor = null;
+        if (typeof refs.background === 'number') {
+          const rb = refs.background >>> 0;
+          // @android:color/* в arsc приложения не лежит — у Chrome фон белый из framework
+          if ((rb >>> 24) === 0x01) {
+            if (rb === 0x0106000b) bgColor = 0xFFFFFFFF;
+            else if (rb === 0x0106000c) bgColor = 0xFF000000;
+          } else {
+            const c = apkicon.arscColor(arsc, rb);
+            if (c != null) { bgColor = c; bgPath = null; }
+          }
+        }
+        let fg = null, bg = null;
+        if (fgPath && /\.xml$/i.test(fgPath)) fg = await unzipEntry(apk, fgPath);
+        else if (fgPath && (/\.(png|webp|jpe?g)$/i.test(fgPath) || !/\.[a-z0-9]+$/i.test(fgPath))) {
+          // у Chrome ресурс называется res/QtC — без расширения (WebP по сигнатуре)
+          const d = await unzipEntry(apk, fgPath);
+          if (d) return { mime: sniffMime(d, fgPath), data: d, arsc };
+        }
+        if (bgPath && /\.xml$/i.test(bgPath)) bg = await unzipEntry(apk, bgPath);
+        if (!fg && !bg && bgColor == null) return null;
+        const gmap = new Map();
+        if (fg) for (const [k, v] of await gradientsFor(apk, fg, arsc)) gmap.set(k, v);
+        if (bg) for (const [k, v] of await gradientsFor(apk, bg, arsc)) gmap.set(k, v);
+        const svg = apkicon.adaptiveSvg(fg, bg, bgColor, arsc, gmap);
+        return svg ? { mime: 'image/svg+xml', data: Buffer.from(svg, 'utf8'), arsc } : null;
+      };
+      const adaptiveIcon = async (apk, xmlName) => renderAdaptive(apk, await unzipEntry(apk, xmlName));
+      // третий способ: иконка из android:icon манифеста. У Chrome ресурс называется
+      // res/r2e.xml — поиск по имени ic_launcher его не находит, а манифест знает точный id.
+      const manifestIcon = async (apk) => {
+        const man = await unzipEntry(apk, 'AndroidManifest.xml');
+        if (!man) return null;
+        let at = null;
+        try { at = apkicon.axmlAppAttrs(man); } catch (e) { return null; }
+        if (!at || !at.icon) return null;
+        const arsc = await arscOf(apk);
+        if (!arsc) return null;
+        let v = apkicon.arscValue(arsc, at.icon);
+        let depth = 0;
+        while (v && v.type === 0x01 && depth++ < 5) v = apkicon.arscValue(arsc, v.data >>> 0);
+        const path = v && v.type === 0x03 ? v.str : null;
+        if (!path) return null;
+        let label = at.labelStr || null;
+        if (!label && at.label) {
+          const s = apkicon.arscResolve(arsc, at.label);
+          if (s && !/^@|^res\//.test(s)) label = s;
+        }
+        if (/\.xml$/i.test(path)) {
+          const ax = await unzipEntry(apk, path);
+          if (!ax) return null;
+          const ad = await renderAdaptive(apk, ax);
+          if (ad) return { ...ad, label };
+          const gmap = await gradientsFor(apk, ax, arsc);
+          const svg = apkicon.vectorToSvg(ax, arsc, gmap);
+          return svg ? { mime: 'image/svg+xml', data: Buffer.from(svg, 'utf8'), arsc, label } : null;
+        }
+        const d = await unzipEntry(apk, path);
+        return d ? { mime: sniffMime(d, path), data: d, arsc, label } : null;
+      };
+      let hasAdaptiveXml = false;
+      try {
+        let scanned = await scanIcons(apkPaths);
+        if (!scanned.best || !scanned.best.nameBonus) {
+          const p = await adb.run(['-s', serial, 'shell', 'pm', 'path', pkg], { timeout: 10000 });
+          const all = (p.stdout.match(/package:\S+/g) || []).map(x => x.slice(8)).filter(Boolean);
+          const extra = all.filter(a => !apkPaths.includes(a));
+          if (extra.length) {
+            apkPaths = apkPaths.concat(extra);
+            const more = await scanIcons(extra);
+            scanned.best = more.best;
+            scanned.weak = scanned.weak || more.weak;
+            scanned.xmls = scanned.xmls.concat(more.xmls);
+          }
+        }
+        hasAdaptiveXml = scanned.xmls.length > 0;
+        const pick = scanned.best && scanned.best.nameBonus > 0 ? scanned.best : null;
+        let label = cachedLabel;
+        const labelOf = async (apk) => {
+          if (label) return label;
+          label = await apkLabelFast(serial, apk);
+          if (label) { labels[pkg] = label; labelsSave(serial, labels); }
+          return label;
+        };
+        // актуальная иконка Браузера — в adaptive XML, а app_icon.png в APK старая
+        if (scanned.xmls.length && (!pick || /app_icon/i.test(pick.name))) {
+          const xs = scanned.xmls.slice().sort((a, b) => (/anydpi|v26|v33/i.test(b.name) ? 1 : 0) - (/anydpi|v26|v33/i.test(a.name) ? 1 : 0));
+          for (const x of xs) {
+            const ad = await adaptiveIcon(x.apk, x.name);
+            if (!ad) continue;
+            const dataUrl = 'data:' + ad.mime + ';base64,' + ad.data.toString('base64');
+            // название берём из уже скачанного arsc, не качаем его второй раз
+            if (!label) {
+              const man = await unzipEntry(x.apk, 'AndroidManifest.xml');
+              try {
+                const at = man && apkicon.axmlAppAttrs(man);
+                const s = at && (at.labelStr || (at.label && apkicon.arscResolve(ad.arsc, at.label)));
+                if (s && !/^@|^res\//.test(s)) { label = s; labels[pkg] = label; labelsSave(serial, labels); }
+              } catch (e) {}
+            }
+            if (!label) await labelOf(x.apk);
+            iconMemSet(memKey, { dataUrl, label });
+            return { ok: true, dataUrl, label, adaptive: true };
+          }
+        }
+        // нет ни растра, ни adaptive по имени — берём точный android:icon из манифеста
+        if (!pick) {
+          const mapk = (scanned.xmls[0] && scanned.xmls[0].apk) || apkPaths[0];
+          const mi = mapk ? await manifestIcon(mapk) : null;
+          if (mi) {
+            if (!label && mi.label) { label = mi.label; labels[pkg] = label; labelsSave(serial, labels); }
+            if (!label) await labelOf(mapk);
+            const dataUrl = 'data:' + mi.mime + ';base64,' + mi.data.toString('base64');
+            iconMemSet(memKey, { dataUrl, label });
+            return { ok: true, dataUrl, label, manifest: true, adaptive: mi.mime === 'image/svg+xml' };
+          }
+        }
+        if (pick) {
+          // exec-out отдаёт PNG/WebP байтами — без base64 на телефоне и без потерь
+          const ic = await adb.execOut(['-s', serial, 'exec-out', 'unzip', '-p', pick.apk, pick.name], { timeout: 30000 });
+          if (ic.ok && ic.data && ic.data.length > 32) {
+            const mime = /\.png$/i.test(pick.name) ? 'image/png' : (/\.webp$/i.test(pick.name) ? 'image/webp' : 'image/jpeg');
+            const dataUrl = 'data:' + mime + ';base64,' + ic.data.toString('base64');
+            await labelOf(pick.apk);
+            iconMemSet(memKey, { dataUrl, label });
+            return { ok: true, dataUrl, label, direct: true };
+          }
+        }
+        if (scanned.weak) {
+          const ic = await adb.execOut(['-s', serial, 'exec-out', 'unzip', '-p', scanned.weak.apk, scanned.weak.name], { timeout: 30000 });
+          if (ic.ok && ic.data && ic.data.length > 32) {
+            const mime = /\.png$/i.test(scanned.weak.name) ? 'image/png' : (/\.webp$/i.test(scanned.weak.name) ? 'image/webp' : 'image/jpeg');
+            const dataUrl = 'data:' + mime + ';base64,' + ic.data.toString('base64');
+            await labelOf(scanned.weak.apk);
+            iconMemSet(memKey, { dataUrl, label });
+            return { ok: true, dataUrl, label, weak: true };
+          }
+        }
+      } catch (e) {}
       const ordered = apkPaths.slice().sort((a, b) => {
         const da = /(?:xxhdpi|xhdpi|hdpi|mdpi|ldpi|dpi)/i.test(a) ? 1 : 0;
         const db = /(?:xxhdpi|xhdpi|hdpi|mdpi|ldpi|dpi)/i.test(b) ? 1 : 0;
         return db - da;
       });
-      // быстрый «прямой» путь — не тянем весь APK. На телефоне unzip отдаёт
-      // только выбранный файл иконки (обычно 5–50 КБ), поэтому превью появляется сразу.
-      try {
-        let best = null;
-        for (const apk of apkPaths) {
-          const list = await adb.run(['-s', serial, 'shell', 'unzip -l ' + adb.shq(apk)], { timeout: 20000 });
-          for (const line of (list.stdout || '').split(/\r?\n/)) {
-            const m = line.trim().match(/^(\d+)\s+\S+\s+\S+\s+(res\/(?:mipmap|drawable)[^/]*\/[^/]+\.(?:png|webp|jpe?g))$/i);
-            if (!m) continue;
-            const size = parseInt(m[1], 10) || 0;
-            const name = m[2];
-            let score = 0;
-            if (/ic_launcher|app_icon|launcher_icon|appicon/i.test(name)) score += 100;
-            if (/foreground|background|notification|exo_|google|splash|banner|logo_icon/i.test(name)) score -= 200;
-            if (/(?:xxxhdpi|xxhdpi|xhdpi)/i.test(name)) score += 20;
-            score += Math.min(20, Math.round(size / 2048));
-            if (!best || score > best.score) best = { apk, name, size, score };
-          }
-        }
-        if (best && best.score > 0) {
-          const b64 = await adb.run(['-s', serial, 'shell', 'unzip -p ' + adb.shq(best.apk) + ' ' + adb.shq(best.name) + ' | base64'], { timeout: 30000 });
-          const raw = (b64.stdout || '').replace(/\s+/g, '');
-          if (b64.ok && raw) {
-            const buf = Buffer.from(raw, 'base64');
-            if (buf.length > 32) {
-              const mime = /\.png$/i.test(best.name) ? 'image/png' : (/\.webp$/i.test(best.name) ? 'image/webp' : 'image/jpeg');
-              const dataUrl = 'data:' + mime + ';base64,' + buf.toString('base64');
-              iconMemSet(memKey, { dataUrl, label: cachedLabel });
-              return { ok: true, dataUrl, label: cachedLabel, direct: true };
-            }
-          }
-        }
-      } catch (e) {}
       let label = cachedLabel;
       let dataUrl = null;
+      // adaptive-XML уже был, но не отрисовался: не тянем APK целиком — у Сбера
+      // 89 МБ и растровой иконки нет, вышла бы случайная картинка на 10 секунд
+      if (hasAdaptiveXml) {
+        if (!label && apkPaths[0]) {
+          label = await apkLabelFast(serial, apkPaths[0]);
+          if (label) { labels[pkg] = label; labelsSave(serial, labels); }
+        }
+        iconFail.add(failKey);
+        iconMemSet(memKey, { dataUrl: null, label });
+        return { ok: false, label };
+      }
       for (const apk of ordered) {
         const sz = await adb.run(['-s', serial, 'shell', 'stat', '-c', '%s', adb.shq(apk)], { timeout: 10000 });
         const apkSize = parseInt(sz.stdout, 10) || 0;
-        if (apkSize > 300 * 1024 * 1024) continue;
+        if (apkSize > 120 * 1024 * 1024) continue;
         const key = pkg.replace(/[^a-z0-9._]/gi, '_') + '-' + Math.abs(apk.split('/').pop().length);
         const tmp = path.join(os.tmpdir(), 'icon-' + serialTag(serial) + '-' + key + '.apk');
         const pr = await pullApkFile(serial, apk, tmp);
@@ -3939,8 +4203,10 @@ const map = {
   ipcMain.handle('apps:icon-peek', async (_e, serial, pkg) => {
     try {
       const hit = ICON_MEM.get(serialTag(serial) + '|' + pkg);
-      const label = labelsLoad(serial)[pkg] || null;
-      return hit && hit.dataUrl ? { ok: true, dataUrl: hit.dataUrl, label: hit.label || label } : { ok: false, label };
+      // label отдаём всегда: у fail-записей (dataUrl=null) он тоже полезен — строка списка
+      // сразу показывает человеческое имя, не дожидаясь appsIcon
+      const label = (hit && hit.label) || labelsLoad(serial)[pkg] || null;
+      return hit && hit.dataUrl ? { ok: true, dataUrl: hit.dataUrl, label } : { ok: false, label };
     } catch (e) { return { ok: false }; }
   });
 
@@ -4204,6 +4470,7 @@ const map = {
     return {
       ok: true,
       autoconnect: !!config.autoconnect,
+      releaseAdb: !!config.releaseAdb,
       devices
     };
   });

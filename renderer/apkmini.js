@@ -61,6 +61,7 @@ let devices = [];
 // window.close() из sandbox-renderer НЕ работает (жалоба: «кнопка закрыть не закрывает,
 // а крестик вверху закрывает») — закрываем через IPC главного процесса
 $('#mini-close').onclick = () => {
+  try { window.api.qrCancel(); } catch (e) {}
   try { window.api.miniClose(); }
   catch (e) { try { window.close(); } catch (e2) {} }
 };
@@ -87,6 +88,7 @@ async function loadFile(filePath) {
   $('#mini-bar').style.width = '0';
   $('#mini-install').disabled = true;
   $('#mini-install').textContent = 'Установить';
+  $('#mini-after').classList.add('hidden');
   $('#mini-status').textContent = '';
   miniErrClear();
   $('#mini-file').textContent = filePath;
@@ -152,7 +154,10 @@ async function refreshDevices() {
   } else {
     sel.innerHTML = devices.map(d => {
       const serial = d.serial;
-      const label = (d.model || d.props && d.props.product || serial) + (serial.includes(':') ? '' : ' [USB]');
+      // имя как в главном окне: friendly из device_name/marketname (например «Pixel 7»),
+      // затем model, затем product; раньше брался product и выходил внутренний код
+      const name = d.friendly || d.model || (d.props && (d.props.model || d.props.product)) || serial;
+      const label = name + (serial.includes(':') ? '' : ' [USB]');
       return '<option value="' + esc(serial) + '">' + esc(label) + ' — ' + esc(serial) + '</option>';
     }).join('');
     if (sel.selectedIndex < 0 || sel.selectedIndex >= devices.length) sel.selectedIndex = 0;
@@ -164,7 +169,7 @@ async function refreshDevices() {
     if (devices.length) {
       const d = devices[0];
       const net = String(d.serial).includes(':');
-      tx.textContent = 'Подключено: ' + (d.model || d.serial) + (net ? ' (' + d.serial + ')' : ' [USB]') + (devices.length > 1 ? ' · всего ' + devices.length : '');
+      tx.textContent = 'Подключено: ' + (d.friendly || d.model || d.serial) + (net ? ' (' + d.serial + ')' : ' [USB]') + (devices.length > 1 ? ' · всего ' + devices.length : '');
       st.classList.add('on');
       st.querySelector('.dot').classList.remove('off');
     } else {
@@ -228,6 +233,28 @@ $('#mini-conn-go').onclick = async () => {
 };
 $('#mini-conn-ip').addEventListener('keydown', e => { if (e.key === 'Enter') $('#mini-conn-go').click(); });
 
+/* QR-подключение прямо из мини-окна: телефон сканирует код, устройство появляется в списке */
+let qrActive = false;
+function qrSet(text) { const el = $('#mini-qr-status'); if (el) el.textContent = text; }
+$('#mini-qr-show').onclick = async () => {
+  $('#mini-qr-panel').classList.remove('hidden');
+  qrSet('Готовлю код…');
+  const r = await window.api.qrStart().catch(() => null);
+  if (!r || !r.ok) { qrSet((r && r.error) || 'Не удалось запустить QR-сессию'); return; }
+  qrActive = true;
+  try {
+    QRCodeLib.toCanvas($('#mini-qr-canvas'), r.qrText,
+      { width: 132, height: 132, margin: 1, color: { dark: '#000000', light: '#ffffff' } },
+      err => qrSet(err ? 'Ошибка отрисовки QR: ' + err.message
+        : 'Откройте на телефоне «Беспроводная отладка» → «Подключить по QR-коду»'));
+  } catch (e) { qrSet('Ошибка QR: ' + e.message); }
+};
+$('#mini-qr-hide').onclick = () => {
+  try { window.api.qrCancel(); } catch (e) {}
+  qrActive = false;
+  $('#mini-qr-panel').classList.add('hidden');
+};
+
 /* установка с прогрессом */
 $('#mini-install').onclick = async () => {
   if (installing || !meta) return;
@@ -247,6 +274,7 @@ $('#mini-install').onclick = async () => {
   $('#mini-install').textContent = 'Установить';
   if (r && r.ok && r.installed) {
     $('#mini-status').textContent = '✓ Установлено: ' + (meta.label || currentFile.split(/[\\/]/).pop());
+    $('#mini-after').classList.remove('hidden');
     snack('Установлено: ' + (meta.label || 'APK'));
     setTimeout(() => { $('#mini-progress').classList.add('hidden'); $('#mini-bar').style.width = '0'; }, 1500);
   } else {
@@ -258,6 +286,14 @@ $('#mini-install').onclick = async () => {
     $('#mini-progress').classList.add('hidden');
     $('#mini-bar').style.width = '0';
   }
+};
+
+/* запуск установленного приложения на выбранном устройстве */
+$('#mini-launch').onclick = async () => {
+  const serial = $('#mini-target').value;
+  if (!serial || !meta || !meta.package) return snack('Нет устройства или пакета');
+  const r = await window.api.appsRun(serial, meta.package).catch(() => null);
+  snack(r && r.ok ? 'Запущено на устройстве' : 'Не удалось запустить приложение');
 };
 
 /* прогресс/статусы из main (apk-queue) */
@@ -275,6 +311,13 @@ window.api.onTask(async ev => {
       $('#mini-status').textContent = '✗ Ошибка установки';
       miniErrShow(ev.message || 'Ошибка', ev.raw);
       $('#mini-progress').classList.add('hidden');
+    }
+  } else if (ev.kind === 'qr-status') {
+    if (ev.stage === 'error') qrSet(ev.message || 'Ошибка подключения');
+    else qrSet(ev.message || '…');
+    if (ev.stage === 'connected') {
+      await refreshDevices();
+      setTimeout(() => { if (qrActive) { qrActive = false; $('#mini-qr-panel').classList.add('hidden'); } }, 1600);
     }
   } else if (ev.kind === 'refresh-devices' || ev.kind === 'connected') {
     // устройство подключили (в т.ч. в основном окне) — статус обновится сам
