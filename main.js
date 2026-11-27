@@ -362,6 +362,7 @@ async function clipFindExe() {
 }
 async function clipStart(serial) {
   if (!serial) return { ok: false, error: 'Нет подключённого устройства' };
+  if (adb.isReleased()) return { ok: false, error: 'ADB отпущен: включён режим «Не занимать ADB и USB». Выключите его, чтобы синхронизировать буфер.' };
   const exe = await clipFindExe();
   if (!exe || !fs.existsSync(exe)) return { ok: false, error: 'scrcpy.exe не найден' };
   const old = clipSerial;
@@ -519,7 +520,10 @@ function loadAll() {
   favorites = loadJson(FAV_FILE, []);
   if (config.adbPath) adb.setAdbPath(config.adbPath);
   // сохранённый режим «не занимать ADB» применяем до первого опроса устройств
-  if (config.releaseAdb) adb.setReleased(true);
+  if (config.releaseAdb) {
+    try { clipStop(true); } catch (e) {}
+    Promise.resolve(adb.setReleased(true)).catch(() => {});
+  }
 }
 function saveConfig() { saveJson(CFG_FILE, config); }
 
@@ -1382,10 +1386,12 @@ function registerIpc() {
     if (typeof key !== 'string' || !ALLOWED_SETTINGS.has(key)) return { ok: false, error: 'Недопустимый ключ настройки: ' + String(key).slice(0, 50) };
 if (key === 'autostart') return setAutostart(!!value);
     if (key === 'releaseAdb') {
-      // режим «не занимать ADB и USB»: включение сразу останавливает сервер
-      adb.setReleased(!!value);
-      config.releaseAdb = !!value; saveConfig();
-      if (win && !win.isDestroyed()) win.webContents.send('setting:changed', { key, value: !!value });
+      // режим «не занимать ADB и USB»: останавливаем сервер и свои scrcpy/adb-процессы
+      const on = !!value;
+      if (on) { try { clipStop(false); } catch (e) {} }
+      await adb.setReleased(on);
+      config.releaseAdb = on; saveConfig();
+      if (win && !win.isDestroyed()) win.webContents.send('setting:changed', { key, value: on });
       return { ok: true, released: adb.isReleased() };
     }
     config[key] = value; saveConfig();

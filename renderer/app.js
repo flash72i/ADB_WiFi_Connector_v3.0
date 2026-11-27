@@ -2744,6 +2744,8 @@ async function loadFsCatCounts(force) {
 // позиции — размер ячейки меняется непрерывно, а не тремя ступенями.
 let fsView = 'list';
 let fsSlider = 0;             // 0..100 — позиция ползунка
+let fsSort = 'name';          // сортировка файлов: имя/дата/размер/тип
+try { fsSort = localStorage.getItem('fs.sort') || 'name'; } catch (e) {}
 try { fsSlider = Math.max(0, Math.min(100, parseInt(localStorage.getItem('fs.slider') || '0', 10) || 0)); } catch (e) {}
 fsView = fsSliderViewOf(fsSlider);
 function fsSliderViewOf(v) { return v <= 34 ? 'list' : (v <= 67 ? 'icons' : 'xl'); }
@@ -2751,6 +2753,32 @@ function fsCellPxOf(v) {
   if (v <= 34) return 0;
   if (v <= 67) return Math.round(76 + (v - 35) / 32 * 54);   // 76..130
   return Math.round(130 + (v - 67) / 33 * 120);              // 130..250
+}
+// дата из `ls -l`: «2024-05-01 10:12», «May 1 10:12» или «05-01 10:12»
+const FS_MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+function fsDateMs(it) {
+  const s = String((it && it.date) || '');
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})/);
+  if (m) { const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime(); return isFinite(t) ? t : 0; }
+  m = s.match(/^([A-Za-z]{3})\s+(\d{1,2})\s+(\d{1,2}):(\d{2})/);
+  if (m) { const t = new Date(new Date().getFullYear(), FS_MONTHS[m[1].toLowerCase()], +m[2], +m[3], +m[4]).getTime(); return isFinite(t) ? t : 0; }
+  m = s.match(/^(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})/);
+  if (m) { const t = new Date(new Date().getFullYear(), +m[1] - 1, +m[2], +m[3], +m[4]).getTime(); return isFinite(t) ? t : 0; }
+  return 0;
+}
+function fsSortItems(items) {
+  const byName = (a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' });
+  const ext = (n) => { const i = n.lastIndexOf('.'); return i > 0 ? n.slice(i + 1).toLowerCase() : ''; };
+  const cmp = (a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1; // папки всегда сверху
+    if (fsSort === 'size_desc') return (b.size || 0) - (a.size || 0) || byName(a, b);
+    if (fsSort === 'size_asc') return (a.size || 0) - (b.size || 0) || byName(a, b);
+    if (fsSort === 'date_desc') return fsDateMs(b) - fsDateMs(a) || byName(a, b);
+    if (fsSort === 'date_asc') return fsDateMs(a) - fsDateMs(b) || byName(a, b);
+    if (fsSort === 'type') return ext(a.name).localeCompare(ext(b.name), 'ru') || byName(a, b);
+    return byName(a, b);
+  };
+  return items.slice().sort(cmp);
 }
 const VIEW_NAMES = { list: 'Список', icons: 'Значки', xl: 'Огромные' };
 function setFsListMode() {
@@ -3161,8 +3189,8 @@ box.classList.remove('fs-grid', 'fs-xl');
       box.innerHTML = '<div class="empty">Файлов этой категории не найдено на внутренней памяти</div>';
       return;
     }
-    // сортировка по имени; клик открывает просмотрщик по ПОЛНОМУ пути
-    items2 = items2.slice().sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    // сортировка по выбранному в шапке ключу (имя/дата/размер/тип)
+    items2 = fsSortItems(items2);
     const catGrid = fsView !== 'list';
     const catCellPx = fsCellPxOf(fsSlider) || 110;
     const catThumbJobs = [];
@@ -3270,6 +3298,7 @@ box.classList.remove('fs-grid', 'fs-xl');
   const q = ($('#fs-filter').value || '').toLowerCase();
   let items = fsItems;
   if (q) items = items.filter(it => it.name.toLowerCase().includes(q));
+  items = fsSortItems(items);
   // контекст флешки — кнопки «на флешку/на телефон» видны ТОЛЬКО когда флешка вставлена
   const onFlash = !!(fsFlash && fsDir.startsWith(fsFlash));
   const full = (name) => fsDir.replace(/\/+$/, '') + '/' + name;
@@ -5525,6 +5554,17 @@ $('#btn-fs-up').onclick = () => {
   const p = fsDir.replace(/\/+$/, '').split('/'); p.pop(); fsNavigate(p.join('/') || '/');
 };
 $('#btn-fs-refresh').onclick = () => { if (isMtpSerial(activeSerial)) return mtpFsRender(); fsCatCache = {}; fsCatCounts = {}; renderFsQuick(); fsRender(); };
+{
+  const fsSortEl = $('#fs-sort');
+  if (fsSortEl) {
+    fsSortEl.value = fsSort;
+    fsSortEl.onchange = () => {
+      fsSort = fsSortEl.value || 'name';
+      try { localStorage.setItem('fs.sort', fsSort); } catch (e) {}
+      fsRender();
+    };
+  }
+}
 $('#fs-filter').addEventListener('input', () => fsRender());
 $('#btn-fs-toconnect').onclick = () => goPage('devices');
 

@@ -122,7 +122,10 @@ async function loadFile(filePath) {
 // сравнение версии файла APK с установленной на телефоне
 async function checkInstalledOn(pkg) {
   try {
-    const sers = devices.length ? devices[0].serial : $('#mini-target').value;
+    // проверяем ИМЕННО выбранное устройство, а не первое в списке (баг: выбираешь второе устройство —
+    // статус читался с телефона, который оказался первым)
+    const selEl = $('#mini-target');
+    const sers = (selEl && selEl.value) || (devices.length ? devices[0].serial : '');
     if (!sers) return;
     const info = await window.api.apkInstalledInfo(sers, pkg).catch(() => null);
     const old = $('#mini-inst-check');
@@ -137,9 +140,9 @@ async function checkInstalledOn(pkg) {
           cmp = a > b ? ' · на телефоне новее' : a < b ? ' · в файле новее' : ' · версии одинаковые';
         }
       }
-      html = '<div class="inst-check inst-ok">Установлено: ' + esc(info.versionName) + cmp + '</div>';
+      html = '<div class="inst-check inst-ok" id="mini-inst-check">Установлено: ' + esc(info.versionName) + cmp + '</div>';
     } else {
-      html = '<div class="inst-check inst-none">На телефоне НЕ установлено</div>';
+      html = '<div class="inst-check inst-none" id="mini-inst-check">На телефоне НЕ установлено</div>';
     }
     $('#mini-meta').insertAdjacentHTML('beforeend', html);
   } catch (e) {}
@@ -149,9 +152,14 @@ async function refreshDevices() {
   const r = await window.api.adbDevices().catch(() => null);
   devices = (r && r.ok && r.list) ? r.list.filter(d => d.state === 'device') : [];
   const sel = $('#mini-target');
+  const prev = sel.value;
+  const devKey = devices.map(d => d.serial).join('|');
   if (!devices.length) {
     sel.innerHTML = '<option value="">Нет подключённых — подключите по IP ниже</option>';
-  } else {
+    delete sel.dataset.devs;
+  } else if (sel.dataset.devs !== devKey) {
+    // пересобираем список только когда он реально изменился — иначе каждые 3 секунды
+    // выбор сбрасывался на первое устройство (второе устройство → телефон)
     sel.innerHTML = devices.map(d => {
       const serial = d.serial;
       // имя как в главном окне: friendly из device_name/marketname (например «Pixel 7»),
@@ -160,14 +168,17 @@ async function refreshDevices() {
       const label = name + (serial.includes(':') ? '' : ' [USB]');
       return '<option value="' + esc(serial) + '">' + esc(label) + ' — ' + esc(serial) + '</option>';
     }).join('');
-    if (sel.selectedIndex < 0 || sel.selectedIndex >= devices.length) sel.selectedIndex = 0;
+    sel.dataset.devs = devKey;
+    if (prev && devices.some(d => d.serial === prev)) sel.value = prev;
+    else if (sel.selectedIndex < 0 || sel.selectedIndex >= devices.length) sel.selectedIndex = 0;
   }
+  const cur = devices.find(d => d.serial === sel.value) || devices[0] || null;
   // ЯВНЫЙ статус — сразу видно, подключено устройство или нет (раньше было непонятно:
   // «то ли в списке есть устройство, то ли подключено, то ли нет»)
   const st = $('#mini-devstatus'), tx = $('#mini-devtext');
   if (st && tx) {
     if (devices.length) {
-      const d = devices[0];
+      const d = cur;
       const net = String(d.serial).includes(':');
       tx.textContent = 'Подключено: ' + (d.friendly || d.model || d.serial) + (net ? ' (' + d.serial + ')' : ' [USB]') + (devices.length > 1 ? ' · всего ' + devices.length : '');
       st.classList.add('on');
@@ -178,6 +189,8 @@ async function refreshDevices() {
       st.querySelector('.dot').classList.add('off');
     }
   }
+  // если выбранное устройство исчезло и выбор перескочил — перечитать статус на новом
+  if (prev && sel.value !== prev && meta && meta.package) setTimeout(() => checkInstalledOn(meta.package), 50);
   $('#mini-install').disabled = installing || !devices.length || !$('#mini-target').value;
 }
 

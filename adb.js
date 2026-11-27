@@ -297,7 +297,8 @@ async function pingDevice(serial) {
 }
 
 // Синхронный запуск (для корректного завершения при выходе приложения)
-function runSync(args, timeoutMs = 8000) {
+function runSync(args, timeoutMs = 8000, opts = {}) {
+  if (released && !(opts && opts.force)) return { ok: false, code: 'ADB_RELEASED', error: 'ADB отпущен' };
   const exe = getAdbPath();
   if (!exe) return { ok: false, error: 'adb не найден' };
   try {
@@ -308,7 +309,7 @@ function runSync(args, timeoutMs = 8000) {
   } catch (e) { return { ok: false, error: e.message }; }
 }
 
-function killServer() { return runSync(['kill-server'], 6000); }
+function killServer() { return runSync(['kill-server'], 6000, { force: true }); }
 
 // Сканирование диапазона портов беспроводной отладки на одном хосте.
 // режим раннего выхода (opts.early) — как только найден первый открытый порт,
@@ -381,10 +382,42 @@ function tcpProbe(host, port, timeoutMs = 600) {
 
 // Включение режима сразу глушит adb-сервер: он держит USB-интерфейс телефона,
 // из-за чего браузер (WebUSB/WebADB) не может поставить приложение.
-function setReleased(v) {
-  released = !!v;
-  if (released) { try { killServer(); } catch (e) {} }
-  return released;
+// Добить процессы, которые держат adb/USB: сервер на 5037 и свои scrcpy/clipboard.
+// adb kill-server гасит только сервер; scrcpy.exe (синхронизация буфера) живёт дальше
+// и заново запускает adb.exe — поэтому после kill-server добиваем свои процессы.
+function killAppAdb() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve({ ok: true });
+    const res = process.resourcesPath || '';
+    const cands = [];
+    if (res) {
+      cands.push(path.join(res, 'adb', 'adb.exe'));
+      cands.push(path.join(res, 'scrcpy', 'adb.exe'));
+      cands.push(path.join(res, 'scrcpy', 'scrcpy.exe'));
+    }
+    cands.push(path.join(__dirname, 'scrcpy-bundle', 'scrcpy.exe'));
+    cands.push(path.join(__dirname, 'adb-bundle', 'adb.exe'));
+    const uniq = Array.from(new Set(cands.filter(p => { try { return fs.existsSync(p); } catch (e) { return false; } })));
+    const list = uniq.map(p => "'" + String(p).replace(/'/g, "''") + "'").join(',');
+    const ps = [
+      "$ErrorActionPreference='SilentlyContinue'",
+      "$t=@(" + list + ")",
+      "Get-CimInstance Win32_Process -Filter \"Name='adb.exe' or Name='scrcpy.exe'\" | Where-Object { $t -contains $_.ExecutablePath } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+      "$c=Get-NetTCPConnection -LocalPort 5037 -State Listen -ErrorAction SilentlyContinue",
+      "if($c){ Stop-Process -Id $c.OwningProcess -Force }"
+    ].join('; ');
+    try {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps], { windowsHide: true, timeout: 15000 }, () => resolve({ ok: true }));
+    } catch (e) { resolve({ ok: false, error: e.message }); }
+  });
+}
+async function setReleased(v) {
+  const next = !!v;
+  if (!next) { released = false; return false; }
+  released = true;                       // новые вызовы adb сразу блокируются
+  try { killServer(); } catch (e) {}     // force: гасим сервер, даже если released
+  try { await killAppAdb(); } catch (e) {}
+  return true;
 }
 function isReleased() { return released; }
 
