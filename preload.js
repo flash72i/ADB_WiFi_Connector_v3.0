@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('api', {
   inputKey: invoke('input:key'),
   shellStart: invoke('shell:start'),
   shellWrite: invoke('shell:write'),
+  shellAdb: invoke('shell:adb'),
   shellStop: invoke('shell:stop'),
   fsList: invoke('fs:list'),
   fsPull: invoke('fs:pull'),

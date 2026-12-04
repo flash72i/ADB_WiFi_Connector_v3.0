@@ -51,10 +51,27 @@ namespace AdbWifiUninstall
 
         static void RemoveShortcuts()
         {
-            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
-            string programs = Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms);
-            TryDelete(Path.Combine(desktop, APP_NAME + ".lnk"));
-            TryDelete(Path.Combine(programs, APP_NAME + ".lnk"));
+            string[] dirs = new string[] {
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs)
+            };
+            foreach (string dir in dirs)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                    foreach (string f in Directory.GetFiles(dir, "*.lnk"))
+                    {
+                        string name = Path.GetFileNameWithoutExtension(f);
+                        if (!name.Equals(APP_NAME, StringComparison.OrdinalIgnoreCase)
+                            && !name.StartsWith(APP_NAME + " (", StringComparison.OrdinalIgnoreCase)) continue;
+                        TryDelete(f);
+                    }
+                }
+                catch { }
+            }
         }
 
         static void TryDelete(string path)

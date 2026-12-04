@@ -1914,6 +1914,21 @@ $('#btn-shell-toggle').onclick = async () => {
     $('#shell-view').textContent = '[сессия adb shell запущена]\n';
   }
 };
+// разбор строки на аргументы с учётом кавычек — для команд, начинающихся с adb
+function splitAdbArgs(str) {
+  const out = [];
+  let cur = '', q = null, esc = false;
+  for (const ch of String(str || '')) {
+    if (esc) { cur += ch; esc = false; continue; }
+    if (ch === '\\' && q !== "'") { esc = true; continue; }
+    if (q) { if (ch === q) q = null; else cur += ch; continue; }
+    if (ch === '"' || ch === "'") { q = ch; continue; }
+    if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ''; } continue; }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 function shellSend() {
   const inp = $('#shell-input');
   const line = inp.value.trim();
@@ -1921,7 +1936,22 @@ function shellSend() {
   $('#shell-view').textContent += '$ ' + line + '\n';
   shellHist.push(line); if (shellHist.length > 100) shellHist.shift();
   shellHistIdx = shellHist.length;
-  window.api.shellWrite(line);
+  // Строки с adb выполняем на компьютере: на устройстве команды adb нет
+  if (/^adb(\s|$)/i.test(line)) {
+    const rest = line.replace(/^adb\s*/i, '').trim();
+    const args = splitAdbArgs(rest);
+    if (!args.length) {
+      appendShell('[adb] пустая команда\n');
+    } else if (args.length === 1 && args[0].toLowerCase() === 'shell') {
+      appendShell('[adb] сессия adb shell уже открыта — введите команду без «adb shell»\n');
+    } else {
+      const s = shellSerial || currentSerial();
+      if (!s) appendShell('[adb] нет подключённого устройства\n');
+      else window.api.shellAdb(s, args).catch(e => appendShell('[adb] ' + e.message + '\n'));
+    }
+  } else {
+    window.api.shellWrite(line);
+  }
   inp.value = '';
   shellAcClose();
 }

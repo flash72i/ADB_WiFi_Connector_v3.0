@@ -2830,6 +2830,41 @@ $still = @($folder.Items() | Where-Object { $_.Name -eq $leaf }) | Select-Object
     if (!shellChild) return { ok: false };
     shellChild.stdin.write(line + '\n'); return { ok: true };
   });
+  // Строки, начинающиеся с `adb`, выполняем НА КОМПЬЮТЕРЕ. Иначе устройство получает
+  // «adb shell ...» и отвечает «adb: inaccessible or not found» (жалоба: pm grant не работает).
+  ipcMain.handle('shell:adb', async (_e, serial, args) => {
+    if (!Array.isArray(args) || !args.length) return { ok: false, error: 'Пустая adb-команда' };
+    let a = args.slice();
+    const hasTarget = a.some(x => x === '-s' || x === '-d' || x === '-e');
+    // подкоманда после глобальных ключей (-s serial, -t id, -H host, -P port)
+    let i = 0, sub = '';
+    while (i < a.length) {
+      const x = a[i];
+      if (x === '-s' || x === '-t' || x === '-H' || x === '-P') { i += 2; continue; }
+      if (String(x).startsWith('-')) { i++; continue; }
+      sub = String(x); break;
+    }
+    // «adb shell» без команды открыл бы вторую интерактивную сессию и завис
+    if (sub === 'shell') {
+      const si = a.indexOf('shell');
+      if (si >= 0 && si === a.length - 1) {
+        const msg = '[adb] сессия adb shell уже открыта — введите команду без «adb shell».\n';
+        if (win && !win.isDestroyed()) win.webContents.send('shell:out', msg);
+        return { ok: false, error: msg.trim() };
+      }
+    }
+    const deviceCmds = new Set(['shell', 'install', 'uninstall', 'pull', 'push', 'forward', 'reverse', 'logcat', 'bugreport', 'reboot', 'root', 'unroot', 'remount', 'disable-verity', 'enable-verity', 'wait-for-device', 'get-state', 'get-serialno', 'jdwp', 'backup', 'restore', 'sideload', 'tcpip', 'usb', 'keygen']);
+    if (!hasTarget && serial && deviceCmds.has(sub)) a = ['-s', String(serial)].concat(a);
+    try {
+      const r = await adb.run(a, { timeout: 300000 });
+      const text = (r.stdout || '') + (r.stderr || '');
+      if (win && !win.isDestroyed()) win.webContents.send('shell:out', text || (r.ok ? '[adb] готово\n' : (r.error || 'adb: ошибка\n')));
+      return { ok: r.ok, code: r.code, error: r.error };
+    } catch (e) {
+      if (win && !win.isDestroyed()) win.webContents.send('shell:out', '[adb] ' + e.message + '\n');
+      return { ok: false, error: e.message };
+    }
+  });
   ipcMain.handle('shell:stop', async () => {
     const c = shellChild; shellChild = null; // обнуляем ДО kill — close старого не сработает по identity
     if (c) { try { c.removeAllListeners('close'); c.kill('SIGKILL'); } catch (e) {} }

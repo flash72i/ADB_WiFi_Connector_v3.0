@@ -21,6 +21,12 @@ namespace AdbWifiSetup
         {
             try { Native.SetProcessDPIAware(); } catch { }
 
+            if (args.Length >= 1 && (string.Equals(args[0], "/silent", StringComparison.OrdinalIgnoreCase) || string.Equals(args[0], "/s", StringComparison.OrdinalIgnoreCase)))
+            {
+                SilentInstall();
+                return;
+            }
+
             if (args.Length >= 2 && args[0] == "/extract")
             {
                 try
@@ -46,6 +52,38 @@ namespace AdbWifiSetup
             }
 
             Application.Run(new SetupForm());
+        }
+
+        // Тихая установка: нужна для обновления без мастера (и для автотестов).
+        static void SilentInstall()
+        {
+            string target = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), InstallOps.APP_NAME);
+            try
+            {
+                Directory.CreateDirectory(target);
+                Payload.ExtractAll(target);
+                try { File.WriteAllText(Path.Combine(target, ".installed"), "1"); } catch { }
+                InstallOps.CreateShortcuts(target, true, true);
+                InstallOps.Register(target, false);
+                string exe = Path.Combine(target, "APP", InstallOps.EXE_NAME);
+                if (File.Exists(exe))
+                {
+                    try
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo(exe, "--hidden --install-integration");
+                        psi.UseShellExecute = false;
+                        psi.WorkingDirectory = target;
+                        using (Process p = Process.Start(psi)) { p.WaitForExit(180000); }
+                    }
+                    catch { }
+                }
+                Environment.Exit(0);
+            }
+            catch (Exception ex)
+            {
+                try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "adbwifi-install-error.txt"), ex.ToString()); } catch { }
+                Environment.Exit(1);
+            }
         }
     }
 
@@ -142,10 +180,55 @@ namespace AdbWifiSetup
             try
             {
                 string exe = Path.Combine(target, EXE_NAME);
+                // Ярлыки прошлых установок (личные и общие) удаляем: иначе после
+                // переустановки рядом появляется второй «ADB Wi-Fi Connector».
+                string[] desktops = new string[] {
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)
+                };
+                string[] menus = new string[] {
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs)
+                };
+                foreach (string dir in desktops) RemoveOurShortcuts(dir, exe);
+                foreach (string dir in menus) RemoveOurShortcuts(dir, exe);
                 if (desktop)
-                    MakeLnk(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), APP_NAME + ".lnk"), exe, target);
+                    MakeLnk(Path.Combine(desktops[0], APP_NAME + ".lnk"), exe, target);
                 if (menu)
-                    MakeLnk(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), APP_NAME + ".lnk"), exe, target);
+                    MakeLnk(Path.Combine(menus[0], APP_NAME + ".lnk"), exe, target);
+            }
+            catch { }
+        }
+
+        static void RemoveOurShortcuts(string dir, string ourExe)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                foreach (string f in Directory.GetFiles(dir, "*.lnk"))
+                {
+                    string name = Path.GetFileNameWithoutExtension(f);
+                    bool ours = name.Equals(APP_NAME, StringComparison.OrdinalIgnoreCase)
+                        || name.StartsWith(APP_NAME + " (", StringComparison.OrdinalIgnoreCase);
+                    if (!ours)
+                    {
+                        try
+                        {
+                            Type t = Type.GetTypeFromProgID("WScript.Shell");
+                            if (t != null)
+                            {
+                                object shell = Activator.CreateInstance(t);
+                                object sc = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { f });
+                                object tp = sc.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null);
+                                ours = string.Equals(Convert.ToString(tp), ourExe, StringComparison.OrdinalIgnoreCase);
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!ours) continue;
+                    try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+                    try { File.Delete(f); } catch { }
+                }
             }
             catch { }
         }

@@ -340,14 +340,14 @@
         <div class="card tool-card wide collapse-card" id="card-terminal">
           <h3 class="collapse-head" data-tip="Нажмите, чтобы развернуть или свернуть терминал">&#9000; Терминал (adb shell) <span class="muted small collapse-hint">— свёрнут; нажмите, чтобы развернуть</span></h3>
           <div class="collapse-body">
-          <p class="muted">Живая оболочка на устройстве + избранные команды (клик по чипу вставляет команду). Стрелки ↑/↓ — история команд.</p>
+          <p class="muted">Живая оболочка на устройстве + избранные команды (клик по чипу вставляет команду). Стрелки ↑/↓ — история команд. Строки, начинающиеся с adb, выполняются на компьютере.</p>
           <div class="row">
             <select id="shell-cmd-select" class="select grow" data-tip="Библиотека команд по производителям: наведите курсор, чтобы увидеть описание"></select>
           </div>
           <div class="muted small" id="shell-cmd-desc" style="margin:6px 0;min-height:16px"></div>
           <pre id="shell-view" class="console"></pre>
           <div class="row" style="position:relative">
-            <input type="text" id="shell-input" class="grow" placeholder="Команда shell — с автодополнением (Enter — выполнить)" spellcheck="false" autocomplete="off">
+            <input type="text" id="shell-input" class="grow" placeholder="Команда shell или adb … (Enter — выполнить)" spellcheck="false" autocomplete="off">
             <div id="shell-ac" class="shell-ac hidden"></div>
             <button class="btn btn-tonal" id="btn-shell-send">Выполнить</button>
             <button class="btn btn-text" id="btn-shell-clear">Очистить</button>
