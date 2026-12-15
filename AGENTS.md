@@ -1,7 +1,7 @@
-# AGENTS.md — ADB Wi-Fi Connector RU 3.0
+# AGENTS.md — ADB Wi-Fi Connector RU 3.5
 
 Инструкция для агента (и человека), который будет менять проект.
-Читать целиком перед правками. Все пути ниже — относительно этой папки (`ADB_WiFi_Connector_v3.0`),
+Читать целиком перед правками. Все пути ниже — относительно этой папки (`ADB_WiFi_Connector_v3.5`),
 если не указано иное.
 
 Продолжаете прерванную работу или потеряли контекст — начните с `AGENT-CONTINUATION.md`
@@ -14,14 +14,14 @@
 - **Установщик**: собственный установщик на C#/WinForms (`installer/src`),
   один EXE с двумя режимами: установка в `C:\Program Files\ADB Wi-Fi Connector`
   для всех пользователей и портативная распаковка рядом с установщиком.
-- **Версия продукта**: 3.0. Версия приложения берётся из `package.json`
+- **Версия продукта**: 3.5. Версия приложения берётся из `package.json`
   (`app.getVersion()`), версия установщика — из строк в `Installer.cs`.
 
 ## 2. Структура
 
 ```
-ADB_WiFi_Connector_v3.0/
-  package.json            версия приложения (3.0)
+ADB_WiFi_Connector_v3.5/
+  package.json            версия приложения (3.5)
   main.js                 главный процесс Electron
   adb.js                  обёртка над adb.exe
   mdns.js                 обнаружение mDNS
@@ -34,7 +34,7 @@ ADB_WiFi_Connector_v3.0/
   shellext/               готовая оболочка Explorer (DLL + лицензии)
   tools/                  launcher.c, launcher.rc, patch-icon.js
   README-BUILD.md         исходная инструкция сборки приложения (Linux-цикл)
-  README-RU.md            описание продукта, версия 3.0
+  README-RU.md            описание продукта, версия 3.5
 
   installer/
     src/Installer.cs      весь UI и логика установщика
@@ -45,7 +45,7 @@ ADB_WiFi_Connector_v3.0/
     design/               утверждённый HTML-макет v2
 
   release/
-    ADB_WiFi_Connector_v3.0.exe   готовый установщик (128 МБ)
+    ADB_WiFi_Connector_v3.5.exe   готовый установщик (128 МБ)
 
   AGENTS.md               этот файл
   AGENT-CONTINUATION.md   краткая памятка: с чего начать и как обновлять GitHub
@@ -53,9 +53,9 @@ ADB_WiFi_Connector_v3.0/
   .gitattributes          Git LFS для exe/dll/zip
 ```
 
-Рядом с `ADB_WiFi_Connector_v3.0` (в родительской папке пакета) лежит собранное приложение:
+Рядом с `ADB_WiFi_Connector_v3.5` (в родительской папке пакета) лежит собранное приложение:
 `APP/`, лаунчер `ADB-WiFi-Connector-RU.exe`, `README-RU.md`. Установщик собирается
-из этой родительской папки; `ADB_WiFi_Connector_v3.0` — только исходники.
+из этой родительской папки; `ADB_WiFi_Connector_v3.5` — только исходники.
 
 ## 3. Инструменты
 
@@ -74,7 +74,7 @@ ADB_WiFi_Connector_v3.0/
 
 - Версия читается из `package.json` через `app.getVersion()` (main.js, обработчик
   `state:get`). В интерфейсе версия намеренно скрыта (`#tb-version` очищается).
-- **Быстрая правка без пересборки**: изменить файлы в `ADB_WiFi_Connector_v3.0` и скопировать
+- **Быстрая правка без пересборки**: изменить файлы в `ADB_WiFi_Connector_v3.5` и скопировать
   изменённые файлы в `..\APP\resources\app\` (та же структура). Перезапустить
   `ADB-WiFi-Connector-RU.exe` из родительской папки. Electron читает JS при старте.
 - **Полная пересборка приложения** — по `README-BUILD.md`: Node 22, Electron
@@ -114,7 +114,7 @@ ADB_WiFi_Connector_v3.0/
 
 ## 6. Сборка установщика (Windows PowerShell)
 
-Открыть PowerShell в `ADB_WiFi_Connector_v3.0` (рядом с этим файлом):
+Открыть PowerShell в `ADB_WiFi_Connector_v3.5` (рядом с этим файлом):
 
 ```powershell
 $SRC   = (Get-Location).Path
@@ -210,8 +210,8 @@ Copy-Item "$BIN\SetupTest.exe" $test -Force
 & $test /extract "$env:TEMP\adbwifi-check"
 ```
 
-Ожидается: 194 файла, 325 599 859 байт (~310 МиБ), `APP\resources\app\package.json` с `"version": "3.0"`,
-`README-RU.md` с заголовком «версия 3.0». После проверки временную папку удалить.
+Ожидается: 194 файла, 325 599 859 байт (~310 МиБ), `APP\resources\app\package.json` с `"version": "3.5"`,
+`README-RU.md` с заголовком «версия 3.5». После проверки временную папку удалить.
 
 ## 7. Выпуск новой версии (например, 3.1)
 
@@ -221,8 +221,8 @@ Copy-Item "$BIN\SetupTest.exe" $test -Force
    с новой версией. Changelog-разделов в README нет.
 4. `installer\src\Installer.cs` — три строки:
    - `DisplayVersion` в `InstallOps.Register`;
-   - `Txt(g, "v3.0-setup", …)` в шапке;
-   - `Txt(g, "v3.0", …)` в статус-баре.
+   - `Txt(g, "v3.5-setup", …)` в шапке;
+   - `Txt(g, "v3.5", …)` в статус-баре.
 5. Имя файла: `release\ADB_WiFi_Connector_v<version>.exe`, где `<version>` — поле
    `version` из `package.json`.
 6. Пересобрать: payload (6.3) → Setup/SetupTest (6.2) → финальный EXE (6.4) →
@@ -264,11 +264,11 @@ Get-ChildItem -Recurse -File -Include *.js,*.html,*.json,*.md,*.cs,*.txt,*.c,*.r
 
 ## 9. Чек-лист перед выдачей
 
-- [ ] `SetupTest.exe /preview` отрисовал 6 PNG; в шапке `v3.0-setup`, в статусе `v3.0`.
+- [ ] `SetupTest.exe /preview` отрисовал 6 PNG; в шапке `v3.5-setup`, в статусе `v3.0`.
 - [ ] Окно по центру; X закрывает сразу; лицензия открывается/закрывается.
 - [ ] Иконка в панели задач совпадает с иконкой программы.
 - [ ] Портативный путь по умолчанию — рядом с установщиком.
-- [ ] `/extract` даёт 194 файла / ~310 МБ; версия в `package.json` — 3.0.
+- [ ] `/extract` даёт 194 файла / ~310 МБ; версия в `package.json` — 3.5.
 - [ ] В `payload.zip` нет `Сохранения/`, `app.log`, `config.json`.
 - [ ] Поиск личных данных (раздел 8) ничего не находит.
 - [ ] SHA-256 финального EXE записан в ответ/README.

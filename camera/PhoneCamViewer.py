@@ -32,7 +32,7 @@ REQUESTED_FPS = 60
 
 
 def find_adb():
-    direct = BASE.parent / "ADB_WiFi_Connector_v3.0" / "release" / "ADB Wi-Fi Connector" / "APP" / "resources" / "adb" / "adb.exe"
+    direct = BASE.parent / "ADB_WiFi_Connector_v3.5" / "release" / "ADB Wi-Fi Connector" / "APP" / "resources" / "adb" / "adb.exe"
     if direct.exists():
         return str(direct)
     for candidate in BASE.parent.rglob("adb.exe"):

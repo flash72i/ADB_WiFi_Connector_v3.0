@@ -59,7 +59,7 @@ tools/                  launcher.c, launcher.rc, patch-icon.js
 
 ## 5. Как обновлять GitHub
 
-Репозиторий: `https://github.com/flash72i/ADB_WiFi_Connector_v3.0`, ветка `main`, актуальный тег `v3.5`.
+Репозиторий: `https://github.com/flash72i/ADB_WiFi_Connector_v3.5`, ветка `main`, актуальный тег `v3.5`.
 
 1. Свежий клон во временную папку.
 2. Скопировать изменённые файлы из рабочей папки (не забыть `renderer/*`, `camera/*`,

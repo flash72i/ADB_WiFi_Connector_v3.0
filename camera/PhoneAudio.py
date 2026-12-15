@@ -1,4 +1,4 @@
-﻿import datetime
+import datetime
 import secrets
 import socket
 import struct
@@ -27,7 +27,7 @@ CHUNK = SAMPLE_RATE * CHANNELS * (BITS // 8) // 50
 
 def find_adb():
     candidates = (
-        BASE.parent / "ADB_WiFi_Connector_v3.0" / "release" / "ADB Wi-Fi Connector" / "APP" / "resources" / "adb" / "adb.exe",
+        BASE.parent / "ADB_WiFi_Connector_v3.5" / "release" / "ADB Wi-Fi Connector" / "APP" / "resources" / "adb" / "adb.exe",
         BASE.parents[1] / "adb" / "adb.exe",
         BASE.parents[1] / "scrcpy" / "adb.exe",
     )

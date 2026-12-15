@@ -7,7 +7,7 @@
 
 ## Скачать
 
-**[ADB_WiFi_Connector_v3.5.exe](https://github.com/flash72i/ADB_WiFi_Connector_v3.0/releases/latest/download/ADB_WiFi_Connector_v3.5.exe)** — Windows 10/11 x64, 129 МБ.
+**[ADB_WiFi_Connector_v3.5.exe](https://github.com/flash72i/ADB_WiFi_Connector_v3.5/releases/latest/download/ADB_WiFi_Connector_v3.5.exe)** — Windows 10/11 x64, 129 МБ.
 
 Установщик предлагает два режима: установить программу в систему или распаковать portable-версию в выбранную папку.
 
