@@ -97,6 +97,7 @@ const appaudit = require('./appaudit');  // аудит разрешений и A
 const mdns = require('./mdns');
 const agentMcp = require('./agent-mcp');   // встроенный MCP-сервер для ИИ-агента
 const qrpair = require('./qrpair');
+const localsend = require('./localsend'); // LocalSend protocol v2.2 (обмен файлами по Wi-Fi)
 let devDetectFn = null;
 
 // разрешаем автовоспроизведение медиа в плеере БЕЗ жеста пользователя —
@@ -2946,6 +2947,41 @@ $still = @($folder.Items() | Where-Object { $_.Name -eq $leaf }) | Select-Object
     if (!r.ok) logErr('fs:pull', serial, remote, (r.stderr || '').slice(0, 150));
     return { ok: r.ok, file: f.filePath, message: (r.stdout || r.stderr).trim() };
   });
+  // Пакетное скачивание: один диалог выбора папки на все отмеченные файлы,
+  // затем adb pull в неё по очереди (без вопроса «куда сохранить» на каждый файл).
+  ipcMain.handle('fs:pull-many', async (_e, serial, remotes) => {
+    const list = (Array.isArray(remotes) ? remotes : []).map(String).filter(Boolean);
+    if (!list.length) return { ok: false, error: 'Не выбраны файлы для скачивания' };
+    const d = await dialog.showOpenDialog(win, {
+      title: 'Куда сохранить выбранные файлы (' + list.length + ')',
+      properties: ['openDirectory', 'createDirectory']
+    });
+    if (d.canceled || !d.filePaths || !d.filePaths[0]) return { ok: false, canceled: true };
+    const dir = d.filePaths[0];
+    const items = [];
+    for (const remote of list) {
+      const name = path.basename(remote);
+      if (!name) { items.push({ path: remote, ok: false, error: 'не удалось определить имя файла' }); continue; }
+      // не затираем существующие файлы: name (2).ext, name (3).ext…
+      let dst = path.join(dir, name);
+      if (fs.existsSync(dst)) {
+        const ext = path.extname(name);
+        const base = name.slice(0, name.length - ext.length);
+        let i = 2;
+        while (fs.existsSync(dst)) { dst = path.join(dir, base + ' (' + i + ')' + ext); i++; }
+      }
+      const r = await adb.run(['-s', serial, 'pull', remote, dst], { timeout: 300000 });
+      if (!r.ok) logErr('fs:pull-many', serial, remote, (r.stderr || '').slice(0, 150));
+      items.push({
+        path: remote,
+        file: dst,
+        ok: !!r.ok,
+        error: r.ok ? null : ((r.stderr || r.stdout || r.error || 'ошибка').trim().slice(0, 200))
+      });
+    }
+    const okCount = items.filter(x => x.ok).length;
+    return { ok: okCount === items.length, dir, items, okCount, total: items.length };
+  });
   ipcMain.handle('fs:push', async (_e, serial, local, remoteDir) => {
     if (!local) {
       const f = await dialog.showOpenDialog(win, { properties: ['openFile'] });
@@ -3320,21 +3356,24 @@ const map = {
     // раньше отдавали только `ls /storage`, из-за чего SD-карта не отображалась вовсе.
     // Теперь — реальные смонтированные тома через `sm list-volumes all` + `ls /storage` как фолбэк,
     // плюс проверка root (для доступа к /data, /system).
-    const [sm, ls, id] = await Promise.all([
+    const [sm, ls, id, volds] = await Promise.all([
       adb.run(['-s', serial, 'shell', 'sm', 'list-volumes', 'all'], { timeout: 10000 }).catch(() => ({ ok: false, stdout: '' })),
       adb.run(['-s', serial, 'shell', 'ls', '/storage'], { timeout: 10000 }).catch(() => ({ ok: false, stdout: '' })),
-      adb.run(['-s', serial, 'shell', 'id'], { timeout: 8000 }).catch(() => ({ ok: false, stdout: '' }))
+      adb.run(['-s', serial, 'shell', 'id'], { timeout: 8000 }).catch(() => ({ ok: false, stdout: '' })),
+      voldVolumes(serial).catch(() => [])
     ]);
     const mounts = [];
     const seen = new Set();
     for (const line of (sm.stdout || '').split(/\r?\n/)) {
       const t = line.trim();
       if (!t) continue;
-      // public:179,65 mounted /storage/1A2B-3C4D
-      const m = t.match(/^(public|emulated|private|stub):(\S+)\s+(\w+)\s*(\/\S*)?/);
+      // public:179,65 mounted /storage/1A2B-3C4D  или  public:8,97 mounted 0097-07E4 (путь без /storage/)
+      const m = t.match(/^(public|emulated|private|stub):(\S+)\s+(\w+)(?:\s+(\S+))?/);
       if (!m) continue;
-      const type = m[1], state = m[3], p = m[4] || '';
-      if (state !== 'mounted' || !p) continue;
+      const type = m[1], state = m[3];
+      let p = m[4] || '';
+      if (state !== 'mounted' || !p || p === 'null') continue;
+      if (!p.startsWith('/')) p = '/storage/' + p;
       if (p === '/storage/emulated' || p === '/storage/self') continue;
       if (seen.has(p)) continue;
       seen.add(p);
@@ -3352,6 +3391,17 @@ const map = {
         seen.add(p);
         mounts.push({ path: p, type: 'public', id: v });
       }
+    }
+    // метка тома и файловая система из vold (dumpsys mount)
+    for (const m of mounts) {
+      const base = m.path.split('/').pop();
+      const vi = volds.find(v => v.path && v.path === m.path)
+        || volds.find(v => v.id === (m.type + ':' + m.id))
+        || volds.find(v => v.fsUuid && v.fsUuid === base);
+      if (!vi) continue;
+      if (vi.fsLabel) m.label = vi.fsLabel;
+      if (vi.fsType) m.fsType = vi.fsType;
+      if (vi.fsUuid) m.fsUuid = vi.fsUuid;
     }
     // SD-карта в современных Android тоже public-том; помечаем тип по расположению
     const isRoot = /\buid=0\b/.test(id.stdout || '');
@@ -4906,12 +4956,66 @@ const map = {
     } catch (err) { return { ok: false, error: err.message }; }
   });
 
-  /* ================= ИНСТРУМЕНТЫ USB/OTG-НАКОПИТЕЛЯ (формат, метка, ошибки, фейк-память) ==== */
-  const usbTest = { running: false, cancel: false };
+  /* ================= ИНСТРУМЕНТЫ USB/OTG-НАКОПИТЕЛЯ (формат, метка, проверка) ==== */
   function usbVolId(vol) { return String(vol || '').trim(); }
   async function smVolumes(serial) {
     const r = await adb.run(['-s', serial, 'shell', 'sm list-volumes all'], { timeout: 15000 });
     return (r.stdout || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  }
+  // vold знает метку тома (fsLabel), файловую систему (fsType) и UUID — берём из dumpsys mount.
+  // Пример: VolumeInfo{public:8,113}: ... fsType=ntfs fsUuid=A278308A78305F6B fsLabel=AxoFullSize
+  async function voldVolumes(serial) {
+    const r = await adb.run(['-s', serial, 'shell', 'dumpsys mount'], { timeout: 15000 }).catch(() => ({ stdout: '' }));
+    const out = [];
+    let cur = null;
+    for (const raw of (r.stdout || '').split(/\r?\n/)) {
+      const t = raw.trim();
+      const h = t.match(/^VolumeInfo\{([^}]+)\}:/);
+      if (h) { cur = { id: h[1], type: '', state: '', fsType: '', fsUuid: '', fsLabel: '', path: '' }; out.push(cur); continue; }
+      if (/^VolumeRecord/.test(t) || /^Disks:/.test(t)) { cur = null; continue; }
+      if (!cur) continue;
+      for (const key of ['type', 'state', 'fsType', 'fsUuid', 'fsLabel', 'path']) {
+        const m = t.match(new RegExp('(?:^|\\s)' + key + '=([^\\r\\n]*?)(?=\\s+[A-Za-z]+=|$)'));
+        if (m) { const v = m[1].trim(); if (v && v !== 'null') cur[key] = v; }
+      }
+    }
+    return out.filter(v => v.id);
+  }
+  const sleepMs = (ms) => new Promise(r => setTimeout(r, ms));
+  async function voldVolumeById(serial, id) {
+    const volds = await voldVolumes(serial).catch(() => []);
+    return volds.find(v => v.id === id) || null;
+  }
+  async function usbWaitMounted(serial, id, timeoutMs) {
+    const end = Date.now() + (timeoutMs || 8000);
+    while (Date.now() < end) {
+      const vi = await voldVolumeById(serial, id);
+      if (vi && String(vi.state || '').toLowerCase() === 'mounted') return vi;
+      await sleepMs(400);
+    }
+    return null;
+  }
+  // После sm format Android оставляет том в состоянии UNMOUNTED, а обычный sm mount
+  // на HyperOS/MIUI может упасть из-за застрявшей FUSE-сессии MediaProvider
+  // (vold: «Failed to complete public volume mount»). Тогда перезапускаем MediaProvider
+  // и повторяем sm mount — флешка монтируется без выдёргивания и переподключения.
+  async function usbMountWithRecovery(serial, id) {
+    let vi = await voldVolumeById(serial, id);
+    if (vi && String(vi.state || '').toLowerCase() === 'mounted') return vi;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await adb.run(['-s', serial, 'shell', 'sm mount ' + id], { timeout: 30000 }).catch(() => {});
+      vi = await usbWaitMounted(serial, id, 5000);
+      if (vi) return vi;
+      if (attempt === 0) {
+        await adb.run(['-s', serial, 'shell', 'sm unmount ' + id], { timeout: 20000 }).catch(() => {});
+        await sleepMs(400);
+        await adb.run(['-s', serial, 'shell', 'am force-stop com.google.android.providers.media.module; am force-stop com.android.providers.media'], { timeout: 20000 }).catch(() => {});
+        await sleepMs(2200);
+      } else {
+        await sleepMs(1500);
+      }
+    }
+    return null;
   }
   async function usbMountInfo(serial, vol) {
     // mounts: /dev/block/vold/public:179,65 /storage/1A2B-3C4D vfat ...
@@ -4929,87 +5033,415 @@ const map = {
     try {
       const m = await usbMountInfo(serial, vol);
       if (m) { Object.assign(out, m); out.mounted = true; } else out.mounted = false;
-      const vols = await smVolumes(serial);
-      const line = vols.find(l => l.includes(vol)) || vols.find(l => l.startsWith('public:') && l.includes('mounted'));
+      const [vols, volds] = await Promise.all([smVolumes(serial), voldVolumes(serial)]);
+      const line = vols.find(l => l.includes(vol) && /(public|private)/.test(l)) || vols.find(l => l.startsWith('public:') && l.includes('mounted'));
       out.smLine = line || '';
+      const smId = line ? line.split(/\s+/)[0] : '';
+      const vi = volds.find(v => v.path && v.path === '/storage/' + vol)
+        || volds.find(v => v.id && smId && v.id === smId)
+        || volds.find(v => v.fsUuid === vol);
+      if (vi) {
+        if (vi.fsLabel) out.label = vi.fsLabel;
+        if (vi.fsType) out.fstype = vi.fsType;
+        if (vi.fsUuid) out.fsUuid = vi.fsUuid;
+      }
       if (m) {
         const df = await adb.run(['-s', serial, 'shell', `df ${adb.shq(m.mount)}`], { timeout: 15000 });
         const dfl = (df.stdout || '').split(/\r?\n/)[1];
-        if (dfl) { const p = dfl.split(/\s+/); out.total = p[1]; out.used = p[2]; out.free = p[3]; out.totalBytes = (parseInt(p[1], 10) || 0) * 1024; }
-        const lbl = await adb.run(['-s', serial, 'shell', `ls ${adb.shq('/storage')}`], { timeout: 8000 });
-        void lbl;
+        if (dfl) {
+          const p = dfl.split(/\s+/);
+          out.total = p[1]; out.used = p[2]; out.free = p[3];
+          out.totalBytes = (parseInt(p[1], 10) || 0) * 1024;
+          out.usedBytes = (parseInt(p[2], 10) || 0) * 1024;
+          out.freeBytes = (parseInt(p[3], 10) || 0) * 1024;
+        }
       }
+      // vold при `sm format` вызывает format(volId, "auto"): для флешек больше 32 ГиБ
+      // он выбирает exFAT (если система его поддерживает), иначе FAT32 (vfat).
+      if (out.totalBytes) out.autoFs = out.totalBytes > 32896 * 1024 * 1024 ? 'exfat' : 'vfat';
       out.smVolumes = vols;
     } catch (err) { return { ok: false, error: err.message }; }
     return out;
   });
-  ipcMain.handle('usb:format', async (_e, serial, vol, label) => {
+  ipcMain.handle('usb:format', async (_e, serial, vol) => {
     vol = usbVolId(vol);
     const warnings = [];
     try {
-      // 1) стандартный путь Android: sm format <vol-id> (том перезаписывается заводской ФС)
+      // 1) standard Android path: sm format <vol-id>. vold formats "auto":
+      //    FAT32 (до 32 ГБ) или exFAT (больше). Произвольную ФС Android без root не даёт.
       const vols = await smVolumes(serial);
       let target = vols.find(l => l.includes(vol) && /public|private/.test(l));
       let id = target ? target.split(/\s+/)[0] : null;
       if (!id) {
-        // id вида public:179,65 иногда надо собрать из disk: `sm list-disks` → adoptable; пробуем public:<vol>
-        id = 'public:' + vol;
-        warnings.push('том в sm list-volumes не найден, пробую public:' + vol);
-      }
-      let r = await adb.run(['-s', serial, 'shell', 'sm format ' + id], { timeout: 120000 });
-      if (!r.ok && /unknown|usage/i.test((r.stderr || '') + (r.stdout || ''))) {
-        r = await adb.run(['-s', serial, 'shell', 'sm format ' + vol], { timeout: 120000 });
-      }
-      if (r.ok) {
-        // 2) метка: newfs_msdos -L (есть не на всех устройствах; форматирование уже сделано sm)
-        if (label) {
-          const m = await usbMountInfo(serial, vol);
-          const dev = m && m.dev;
-          if (dev) {
-            const nf = await adb.run(['-s', serial, 'shell', `newfs_msdos -F 32 -L ${adb.shq(label)} ${adb.shq(dev)}`], { timeout: 120000 });
-            if (!nf.ok) warnings.push('метку задать не удалось (newfs_msdos отсутствует): ' + ((nf.stderr || '').trim().split('\n')[0] || '').slice(0, 100));
-          } else warnings.push('устройство не найдено в /proc/mounts — метку задать не удалось');
+        id = vol.includes(':') ? vol : ('public:' + vol);
+        if (!vol.includes(':')) {
+          const volds0 = await voldVolumes(serial).catch(() => []);
+          const vi0 = volds0.find(v => v.path === '/storage/' + vol || v.fsUuid === vol);
+          if (vi0) id = vi0.id;
         }
-        return { ok: true, message: 'Форматирование выполнено (sm format)' + (label ? ', метка: ' + label : ''), warnings };
+        warnings.push('том в sm list-volumes не найден, пробую ' + id);
       }
-      return { ok: false, error: 'sm format не сработал: ' + ((r.stderr || r.stdout || '').trim().split('\n')[0] || 'ошибка').slice(0, 140), warnings };
+      // 2) аккуратно отмонтируем перед форматированием, чтобы не оставить FUSE-сессию.
+      const prev = await voldVolumeById(serial, id);
+      if (prev && String(prev.state || '').toLowerCase() === 'mounted') {
+        await adb.run(['-s', serial, 'shell', 'sm unmount ' + id], { timeout: 30000 }).catch(() => {});
+        for (let i = 0; i < 20; i++) {
+          await sleepMs(400);
+          const cur = await voldVolumeById(serial, id);
+          if (!cur || String(cur.state || '').toLowerCase() !== 'mounted') break;
+        }
+      }
+      // 3) форматируем.
+      let r = await adb.run(['-s', serial, 'shell', 'sm format ' + id], { timeout: 180000 });
+      if (!r.ok && /unknown|usage/i.test((r.stderr || '') + (r.stdout || ''))) {
+        r = await adb.run(['-s', serial, 'shell', 'sm format ' + vol], { timeout: 180000 });
+      }
+      if (!r.ok) return { ok: false, error: 'sm format не сработал: ' + ((r.stderr || r.stdout || '').trim().split('\n')[0] || 'ошибка').slice(0, 160), warnings };
+      // 4) сразу монтируем обратно; при сбое FUSE-сессии перезапускаем MediaProvider.
+      await sleepMs(500);
+      const vi = await usbMountWithRecovery(serial, id);
+      if (!vi) {
+        const cur = await voldVolumeById(serial, id);
+        return {
+          ok: false,
+          error: 'Флешка отформатирована, но Android не смонтировал её автоматически' +
+            (cur ? ' (состояние: ' + (cur.state || 'неизвестно') + ')' : '') +
+            '. Данные удалены. Попробуйте «Проверить файловую систему» или переподключите флешку.',
+          fsType: cur ? cur.fsType : '', label: cur ? cur.fsLabel : '', vol: cur && cur.fsUuid || '', warnings
+        };
+      }
+      const fsMap = { vfat: 'FAT32', exfat: 'exFAT', ntfs: 'NTFS' };
+      const gotFs = vi.fsType ? (fsMap[vi.fsType] || vi.fsType) : '';
+      const newBase = String(vi.path || '').split('/').pop() || vi.fsUuid || '';
+      return {
+        ok: true,
+        fsType: vi.fsType || '',
+        label: vi.fsLabel || '',
+        vol: newBase,
+        path: vi.path || '',
+        message: 'Форматирование выполнено — файловая система ' + (gotFs || 'неизвестна') +
+          (vi.fsLabel ? ', метка тома «' + vi.fsLabel + '»' : '') + '. Флешка снова смонтирована и доступна.',
+        warnings
+      };
     } catch (err) { return { ok: false, error: err.message, warnings }; }
   });
+  // ===== Смена метки тома через root (запрос su на телефоне) =====
+  function parseExfatBoot(buf) {
+    if (!buf || buf.length < 512) return null;
+    if (buf.toString('latin1', 3, 11) !== 'EXFAT   ') return null;
+    if (buf[510] !== 0x55 || buf[511] !== 0xAA) return null;
+    const bpsShift = buf[108], spcShift = buf[109];
+    if (bpsShift < 9 || bpsShift > 12 || spcShift > 25 - bpsShift) return null;
+    const sectorSize = 1 << bpsShift;
+    const sectorsPerCluster = 1 << spcShift;
+    const clusterSize = sectorSize * sectorsPerCluster;
+    const fatOffset = buf.readUInt32LE(0x50);
+    const fatLength = buf.readUInt32LE(0x54);
+    const heapOffset = buf.readUInt32LE(0x58);
+    const clusterCount = buf.readUInt32LE(0x5C);
+    const rootCluster = buf.readUInt32LE(0x60);
+    if (!fatLength || !clusterCount || rootCluster < 2 || rootCluster >= clusterCount + 2) return null;
+    return {
+      sectorSize, sectorsPerCluster, clusterSize, fatOffset, fatLength, clusterCount, rootCluster,
+      rootStartSector: heapOffset + (rootCluster - 2) * sectorsPerCluster
+    };
+  }
+  function parseFat32Boot(buf) {
+    if (!buf || buf.length < 512) return null;
+    if (buf[510] !== 0x55 || buf[511] !== 0xAA) return null;
+    const bytesPerSec = buf.readUInt16LE(0x0B);
+    const secPerClus = buf[0x0D];
+    const rsvd = buf.readUInt16LE(0x0E);
+    const numFats = buf[0x10];
+    const rootEnt = buf.readUInt16LE(0x11);
+    const fatSz = buf.readUInt32LE(0x24);
+    const rootClus = buf.readUInt32LE(0x2C);
+    if (!bytesPerSec || bytesPerSec < 512 || bytesPerSec > 4096 || (bytesPerSec & (bytesPerSec - 1))) return null;
+    if (!secPerClus || (secPerClus & (secPerClus - 1))) return null;
+    if (!rsvd || !numFats || numFats > 4 || rootEnt !== 0 || !fatSz || rootClus < 2) return null;
+    if (buf.toString('latin1', 82, 90) !== 'FAT32   ') return null;
+    return {
+      sectorSize: bytesPerSec, sectorsPerCluster: secPerClus, clusterSize: bytesPerSec * secPerClus,
+      rootStartSector: rsvd + numFats * fatSz + (rootClus - 2) * secPerClus
+    };
+  }
+  async function rootShell(serial, script, timeout) {
+    return adb.run(['-s', serial, 'shell', 'su -c ' + adb.shq(script)], { timeout: timeout || 30000 })
+      .catch(e => ({ ok: false, stdout: '', stderr: e.message || String(e) }));
+  }
+  async function requestDeviceRoot(serial) {
+    const r = await adb.run(['-s', serial, 'shell', 'su -c id'], { timeout: 30000 })
+      .catch(e => ({ ok: false, stdout: '', stderr: e.message || String(e) }));
+    const out = String(r.stdout || '').trim();
+    const err = String(r.stderr || '').trim();
+    if (r.ok && /\buid=0\b/.test(out)) return { ok: true };
+    if (r.code === null && !out && !err) {
+      return { ok: false, error: 'Запрос root-доступа не подтверждён на телефоне. Подтвердите запрос Magisk / KernelSU и повторите.' };
+    }
+    if (/not found|inaccessible|unknown option|usage:/i.test(err) || /not found|inaccessible/i.test(out)) {
+      return { ok: false, noRoot: true, error: 'На телефоне не найден root-доступ (su). Смена метки без root невозможна — данные не изменены.' };
+    }
+    return { ok: false, error: 'Root-доступ отклонён или не получен' + (err ? ': ' + err.slice(0, 160) : '') + '. Подтвердите запрос на телефоне и повторите.' };
+  }
+  async function rootReadBase64(serial, dev, sectorSize, startSector, count, timeout) {
+    const script = `/system/bin/toybox dd if=${adb.shq(dev)} bs=${sectorSize} skip=${startSector} count=${count} 2>/dev/null | /system/bin/toybox base64`;
+    const r = await rootShell(serial, script, timeout || 30000);
+    const clean = String(r.stdout || '').replace(/\s+/g, '');
+    if (!clean) return null;
+    try { return Buffer.from(clean, 'base64'); } catch (e) { return null; }
+  }
+  async function rootWriteSector(serial, dev, sectorSize, absSector, data, timeout) {
+    if (!data || data.length !== sectorSize) return { ok: false, error: 'Неверный размер сектора' };
+    const script = `printf %s ${adb.shq(data.toString('base64'))} | /system/bin/toybox base64 -d | /system/bin/toybox dd of=${adb.shq(dev)} bs=${sectorSize} seek=${absSector} conv=notrunc 2>/dev/null && echo __OK__`;
+    const r = await rootShell(serial, script, timeout || 30000);
+    const ok = !!(r.ok && /__OK__/.test(r.stdout || ''));
+    return { ok, error: ok ? '' : String(r.stderr || r.stdout || 'ошибка записи').trim().slice(0, 200) };
+  }
+  async function rootBlkidInfo(serial, dev) {
+    const script = dev
+      ? `/system/bin/toybox blkid ${adb.shq(dev)} 2>/dev/null`
+      : `/system/bin/toybox blkid 2>/dev/null`;
+    const r = await rootShell(serial, script, 15000);
+    const text = String(r.stdout || '');
+    const line = String(text).split(/\r?\n/).find(l => l.trim() && (!dev || l.includes(dev))) || '';
+    const label = (line.match(/LABEL="([^"]*)"/) || [])[1] || '';
+    const type = (line.match(/TYPE="([^"]*)"/) || [])[1] || '';
+    return { text, line: line.trim(), label, type };
+  }
+  async function changeExfatLabelRoot(serial, dev, label) {
+    const boot = await rootReadBase64(serial, dev, 512, 0, 1, 20000);
+    const bi = parseExfatBoot(boot);
+    if (!bi) return { ok: false, error: 'Загрузочный сектор не похож на exFAT — метку не меняю, чтобы не повредить данные.' };
+    const cluster = await rootReadBase64(serial, dev, bi.sectorSize, bi.rootStartSector, bi.sectorsPerCluster, 40000);
+    if (!cluster || cluster.length < bi.clusterSize) return { ok: false, error: 'Не удалось прочитать корневой каталог exFAT.' };
+    let labelOff = -1, freeOff = -1;
+    for (let off = 0; off + 32 <= cluster.length; off += 32) {
+      const t = cluster[off];
+      if (t === 0x83) { labelOff = off; break; }
+      if (t === 0x00) { freeOff = off; break; }
+    }
+    const slot = labelOff >= 0 ? labelOff : freeOff;
+    if (slot < 0) return { ok: false, error: 'В корневом каталоге exFAT нет свободного места для метки.' };
+    const entry = Buffer.alloc(32);
+    entry[0] = 0x83;
+    let u16 = Buffer.from(label, 'utf16le');
+    if (u16.length > 22) u16 = u16.slice(0, 22);
+    entry[1] = Math.floor(u16.length / 2);
+    u16.copy(entry, 2);
+    const relSector = Math.floor(slot / bi.sectorSize);
+    const inSector = slot % bi.sectorSize;
+    const sector = Buffer.from(cluster.slice(relSector * bi.sectorSize, relSector * bi.sectorSize + bi.sectorSize));
+    entry.copy(sector, inSector);
+    const wr = await rootWriteSector(serial, dev, bi.sectorSize, bi.rootStartSector + relSector, sector, 30000);
+    if (!wr.ok) return { ok: false, error: 'Не удалось записать метку exFAT: ' + wr.error };
+    return { ok: true, tool: 'встроенный редактор exFAT (root)' };
+  }
+  async function changeFat32LabelRoot(serial, dev, label) {
+    const boot = await rootReadBase64(serial, dev, 512, 0, 1, 20000);
+    const bi = parseFat32Boot(boot);
+    if (!bi) return { ok: false, error: 'Загрузочный сектор не похож на FAT32 — метку не меняю, чтобы не повредить данные.' };
+    const name11 = Buffer.alloc(11, 0x20);
+    const up = Buffer.from(String(label).toUpperCase(), 'ascii');
+    up.copy(name11, 0, 0, Math.min(11, up.length));
+    const rootBuf = await rootReadBase64(serial, dev, bi.sectorSize, bi.rootStartSector, bi.sectorsPerCluster, 40000);
+    if (!rootBuf || rootBuf.length < bi.clusterSize) return { ok: false, error: 'Не удалось прочитать корневой каталог FAT32.' };
+    let labelOff = -1, freeOff = -1;
+    for (let off = 0; off + 32 <= rootBuf.length; off += 32) {
+      const t = rootBuf[off];
+      if (t === 0x00) { freeOff = off; break; }
+      const attr = rootBuf[off + 11];
+      if (t !== 0xE5 && (attr & 0x08) && !(attr & 0x10) && attr !== 0x0F) { labelOff = off; break; }
+    }
+    const slot = labelOff >= 0 ? labelOff : freeOff;
+    if (slot < 0) return { ok: false, error: 'В корневом каталоге FAT32 нет свободного места для метки.' };
+    const entry = Buffer.alloc(32);
+    name11.copy(entry, 0);
+    entry[11] = 0x08;
+    const relSector = Math.floor(slot / bi.sectorSize);
+    const inSector = slot % bi.sectorSize;
+    const sector = Buffer.from(rootBuf.slice(relSector * bi.sectorSize, relSector * bi.sectorSize + bi.sectorSize));
+    entry.copy(sector, inSector);
+    const wrDir = await rootWriteSector(serial, dev, bi.sectorSize, bi.rootStartSector + relSector, sector, 30000);
+    if (!wrDir.ok) return { ok: false, error: 'Не удалось записать метку FAT32 в каталог: ' + wrDir.error };
+    const bootPatched = Buffer.from(boot.slice(0, 512));
+    name11.copy(bootPatched, 0x47);
+    const wrBoot = await rootWriteSector(serial, dev, 512, 0, bootPatched, 30000);
+    if (!wrBoot.ok) return { ok: false, error: 'Не удалось записать метку FAT32 в загрузочный сектор: ' + wrBoot.error };
+    return { ok: true, tool: 'встроенный редактор FAT32 (root)' };
+  }
+  function validateUsbLabel(label, fsType) {
+    if (!label) return 'Введите новое название (метку) флешки.';
+    if (/[\x00-\x1f\x7f]/.test(label)) return 'Метка тома не может содержать управляющие символы.';
+    if (/[\\/:*?"<>|]/.test(label)) return 'Метка тома не может содержать символы \\ / : * ? " < > |';
+    const f = String(fsType || '').toLowerCase();
+    if (/^ext[234]?$/.test(f)) {
+      if (Buffer.byteLength(label, 'utf8') > 16) return 'Для ext2/3/4 метка тома не может быть длиннее 16 байт (кириллица занимает по 2 байта).';
+    } else if (f === 'vfat' || f === 'fat' || f === 'fat32' || f === 'msdos') {
+      if (label.length > 11) return 'Для FAT32 метка тома не может быть длиннее 11 символов.';
+      if (/[^\x20-\x7E]/.test(label)) return 'Для FAT32 допустимы только латинские буквы, цифры и пробелы (до 11 символов).';
+    } else if (f === 'exfat') {
+      const units = Buffer.byteLength(label, 'utf16le') / 2;
+      if (units > 11) return 'Для exFAT метка тома не может быть длиннее 11 символов.';
+    } else if (f === 'ntfs') {
+      if ([...label].length > 32) return 'Для NTFS метка тома не может быть длиннее 32 символов.';
+    } else if ([...label].length > 32) {
+      return 'Метка тома не может быть длиннее 32 символов (FAT32/exFAT поддерживают до 11, NTFS — до 32).';
+    }
+    return '';
+  }
   ipcMain.handle('usb:label', async (_e, serial, vol, label) => {
     vol = usbVolId(vol);
+    label = String(label == null ? '' : label).trim();
+    if (!label) return { ok: false, error: 'Введите новое название (метку) флешки.' };
     try {
-      const m = await usbMountInfo(serial, vol);
-      if (!m) return { ok: false, error: 'Флешка не смонтирована' };
-      const nf = await adb.run(['-s', serial, 'shell', `newfs_msdos -F 32 -L ${adb.shq(label)} ${adb.shq(m.dev)}`], { timeout: 120000 });
-      if (nf.ok) return { ok: true, message: 'Метка изменена на «' + label + '» (ФС пересоздана)' };
-      return { ok: false, error: 'Смена метки требует пересоздания ФС, а newfs_msdos на устройстве нет: ' + ((nf.stderr || '').trim().split('\n')[0] || '').slice(0, 120) };
-    } catch (err) { return { ok: false, error: err.message }; }
+      const vols = await smVolumes(serial);
+      let line = vols.find(l => l.includes(vol) && /^(public|private)/.test(l.trim()));
+      let id = line ? line.split(/\s+/)[0] : '';
+      if (!id) {
+        const volds0 = await voldVolumes(serial).catch(() => []);
+        const vi0 = volds0.find(v => v.path === '/storage/' + vol || v.fsUuid === vol);
+        if (vi0) id = vi0.id;
+      }
+      if (!id) id = vol.includes(':') ? vol : '';
+      if (!id) return { ok: false, error: 'Том не найден в sm list-volumes. Обновите список флешек.' };
+      const mountInfo = await usbMountInfo(serial, vol);
+      let dev = mountInfo && mountInfo.dev;
+      let vi = await voldVolumeById(serial, id);
+      let fsType = String((vi && vi.fsType) || '').toLowerCase();
+      if (!fsType && mountInfo && mountInfo.fstype && mountInfo.fstype !== 'fuse') fsType = String(mountInfo.fstype).toLowerCase();
+      const vErr = validateUsbLabel(label, fsType);
+      if (vErr) return { ok: false, error: vErr };
+
+      // При отсутствии root сообщение остаётся понятным; если root есть — на телефоне
+      // появится штатный запрос Magisk/KernelSU. Ждём подтверждения до 30 секунд.
+      const rootRes = await requestDeviceRoot(serial);
+      if (!rootRes.ok) return { ok: false, noRoot: !!rootRes.noRoot, error: rootRes.error };
+
+      if (!dev || !fsType) {
+        const bk = await rootBlkidInfo(serial, dev || '');
+        if (!dev && bk.text) {
+          const want = vol.toLowerCase();
+          const found = bk.text.split(/\r?\n/).find(l => {
+            const idx = l.indexOf(': ');
+            if (idx <= 0) return false;
+            const d = l.slice(0, idx);
+            if (d.toLowerCase().includes(want)) return true;
+            const uuid = (l.match(/UUID="([^"]*)"/) || [])[1] || '';
+            return uuid.toLowerCase() === want;
+          });
+          if (found) dev = found.slice(0, found.indexOf(': ')).trim();
+        }
+        if (!fsType && bk.line) fsType = String((bk.line.match(/TYPE="([^"]*)"/) || [])[1] || '').toLowerCase();
+      }
+      if (!dev) {
+        const cand = '/dev/block/vold/' + id;
+        const tr = await rootShell(serial, `test -e ${adb.shq(cand)} && echo __YES__`, 10000);
+        if (/__YES__/.test(tr.stdout || '')) dev = cand;
+      }
+      if (!dev) return { ok: false, error: 'Не удалось определить блочное устройство флешки. Переподключите флешку и повторите.' };
+      if (!fsType) {
+        const bk2 = await rootBlkidInfo(serial, dev);
+        fsType = String(bk2.type || '').toLowerCase();
+      }
+      const vErr2 = validateUsbLabel(label, fsType);
+      if (vErr2) return { ok: false, error: vErr2 };
+
+      const wasMounted = !!mountInfo || !!(vi && String(vi.state || '').toLowerCase() === 'mounted');
+      if (wasMounted) {
+        await adb.run(['-s', serial, 'shell', 'sync'], { timeout: 20000 }).catch(() => {});
+        await adb.run(['-s', serial, 'shell', 'sm unmount ' + id], { timeout: 30000 }).catch(() => {});
+        for (let i = 0; i < 24; i++) {
+          await sleepMs(250);
+          vi = await voldVolumeById(serial, id);
+          if (!vi || String(vi.state || '').toLowerCase() !== 'mounted') break;
+        }
+        if (vi && String(vi.state || '').toLowerCase() === 'mounted') {
+          return { ok: false, error: 'Не удалось отключить флешку перед сменой метки. Закройте открытые на ней файлы и повторите. Данные не изменены.' };
+        }
+      }
+
+      let op = { ok: false, error: 'Файловая система «' + (fsType || 'неизвестна') + '» не поддерживается для смены метки.' };
+      try {
+        if (/^ext[234]?$/.test(fsType)) {
+          const script = `/system/bin/tune2fs -L ${adb.shq(label)} ${adb.shq(dev)} 2>&1 || tune2fs -L ${adb.shq(label)} ${adb.shq(dev)} 2>&1`;
+          const r = await rootShell(serial, script, 60000);
+          const txt = ((r.stdout || '') + '\n' + (r.stderr || '')).trim();
+          op = r.ok ? { ok: true, tool: 'tune2fs' } : { ok: false, error: 'tune2fs: ' + (txt || 'ошибка').slice(0, 240) };
+        } else if (fsType === 'exfat') {
+          op = await changeExfatLabelRoot(serial, dev, label);
+        } else if (fsType === 'vfat' || fsType === 'fat' || fsType === 'fat32' || fsType === 'msdos') {
+          op = await changeFat32LabelRoot(serial, dev, label);
+        } else if (fsType === 'ntfs') {
+          const r = await rootShell(serial, `ntfslabel ${adb.shq(dev)} ${adb.shq(label)} 2>&1`, 60000);
+          const txt = ((r.stdout || '') + '\n' + (r.stderr || '')).trim();
+          op = r.ok ? { ok: true, tool: 'ntfslabel' } : { ok: false, error: 'ntfslabel: ' + (txt || 'не найдена утилита ntfslabel').slice(0, 240) };
+        }
+      } catch (err) { op = { ok: false, error: err.message || String(err) }; }
+
+      // В любом случае возвращаем флешку в работу — даже если смена метки не удалась.
+      await sleepMs(300);
+      const rem = await usbMountWithRecovery(serial, id);
+      if (!rem) {
+        return {
+          ok: false,
+          error: (op.ok ? 'Метка изменена, но Android не смонтировал флешку автоматически' : ('Метка не изменена: ' + op.error + '. Флешка не смонтировалась автоматически')) +
+            '. Попробуйте «Проверить файловую систему» или переподключите флешку.',
+          remounted: false
+        };
+      }
+      if (!op.ok) return { ok: false, error: op.error + '. Данные на флешке не повреждены, флешка снова смонтирована.', remounted: true };
+
+      let got = String(rem.fsLabel || '');
+      if (!got) { const after = await voldVolumeById(serial, id); got = String((after && after.fsLabel) || ''); }
+      if (got.trim().toLowerCase() !== label.trim().toLowerCase()) {
+        const bk = await rootBlkidInfo(serial, dev);
+        if (bk.label) got = bk.label;
+      }
+      const matched = got.trim().toLowerCase() === label.trim().toLowerCase();
+      return {
+        ok: true,
+        root: true,
+        label: got || label,
+        matched,
+        tool: op.tool || 'root',
+        message: 'Метка тома изменена на «' + label + '»' + (matched ? '' : '') +
+          '. Флешка снова смонтирована и доступна.' + (matched ? '' : ' Если Android ещё показывает старое имя — переподключите флешку.'),
+        warnings: matched ? [] : ['Проверка показала метку: «' + (got || '—') + '»']
+      };
+    } catch (err) { return { ok: false, error: err.message || String(err) }; }
   });
   ipcMain.handle('usb:check', async (_e, serial, vol) => {
     vol = usbVolId(vol);
-    const tried = [];
     try {
       const m = await usbMountInfo(serial, vol);
       if (!m) return { ok: false, error: 'Флешка не смонтирована' };
-      const bins = [['fsck_msdos', ['-y']], ['fsck.fat', ['-a', '-w']], ['dosfsck', ['-a']], ['fsck.exfat', ['-y']]];
-      for (const [b, args] of bins) {
-        const r = await adb.run(['-s', serial, 'shell', `command -v ${b} >/dev/null 2>&1 && echo YES`], { timeout: 10000 });
-        if (!/YES/.test(r.stdout || '')) continue;
-        tried.push(b);
-        const f = await adb.run(['-s', serial, 'shell', [b, ...args, adb.shq(m.dev)].join(' ')], { timeout: 300000 });
-        return { ok: true, tool: b, message: ((f.stdout || '') + (f.stderr || '')).trim().slice(0, 600) || (b + ' завершился') };
-      }
-      // фолбэк: перемонтирование — лечит «ФС повреждена» после кэширования/резкого выдёргивания
+      // В Android проверка и исправление ФС (vold: fsck.exfat / fsck_msdos -y) встроены
+      // в процедуру монтирования. Запустить fsck «на ходу» через adb shell нельзя:
+      // системные утилиты проверки недоступны uid shell, а проверка смонтированной ФС опасна.
+      // Поэтому просим Android перемонтировать том: vold штатно проверит и исправит ошибки.
       const vols = await smVolumes(serial);
-      const id = (vols.find(l => l.includes(vol)) || '').split(/\s+/)[0];
-      if (id) {
-        await adb.run(['-s', serial, 'shell', 'sm unmount ' + id], { timeout: 60000 });
-        await new Promise(r2 => setTimeout(r2, 1500));
-        const rm = await adb.run(['-s', serial, 'shell', 'sm mount ' + id], { timeout: 60000 });
-        if (rm.ok) return { ok: true, tool: 'remount', message: 'Проверяющих утилит (fsck) на устройстве нет — том ПЕРЕМОНТИРОВАН. Если ошибки остались, переставьте флешку.' };
+      const line = vols.find(l => l.includes(vol) && /^(public|private)/.test(l));
+      const id = line ? line.split(/\s+/)[0] : '';
+      if (!id) return { ok: false, error: 'Том не найден в sm list-volumes — не удалось запустить проверку.' };
+      await adb.run(['-s', serial, 'shell', 'sync'], { timeout: 30000 }).catch(() => {});
+      const um = await adb.run(['-s', serial, 'shell', 'sm unmount ' + id], { timeout: 60000 });
+      if (!um.ok) return { ok: false, error: 'Не удалось отключить том для проверки: ' + ((um.stderr || um.stdout || '').trim().slice(0, 140) || 'ошибка') };
+      // ждём фактического отключения
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r2 => setTimeout(r2, 500));
+        const cur = (await smVolumes(serial)).find(l => l.startsWith(id + ' '));
+        if (!cur || !/\bmounted\b/.test(cur)) break;
       }
-      return { ok: false, error: 'На устройстве нет fsck-утилит и перемонтирование не удалось' };
-    } catch (err) { return { ok: false, error: err.message, tried }; }
+      await sleepMs(400);
+      const viMount = await usbMountWithRecovery(serial, id);
+      if (!viMount) return { ok: false, error: 'Флешка не смонтировалась после проверки. Попробуйте ещё раз или переподключите её.' };
+      return {
+        ok: true,
+        remounted: true,
+        tool: 'встроенный fsck Android',
+        message: 'Проверка файловой системы выполнена встроенными средствами Android при повторном подключении флешки. Ошибки (если были) исправлены, том снова смонтирован. Данные не стирались.'
+      };
+    } catch (err) { return { ok: false, error: err.message }; }
   });
   ipcMain.handle('usb:eject', async (_e, serial, vol) => {
     const vols = await smVolumes(serial);
@@ -5018,75 +5450,6 @@ const map = {
     const r = await adb.run(['-s', serial, 'shell', 'sm unmount ' + id], { timeout: 60000 });
     return { ok: r.ok, message: r.ok ? 'Флешка безопасно извлечена' : ((r.stderr || r.stdout || '').trim().slice(0, 120)) };
   });
-  // Проверка на ФЕЙКОВУЮ ПАМЯТЬ (H2testw-метод, без root):
-  //  фаза W — последовательная заливка файлами-блоками с маркером номера блока;
-  //  фаза R — чтение ПЕРВЫХ байт каждого блока: у фейка запись «заворачивается» на начало,
-  //  поэтому в ранних блоках оказываются НОМЕРА ПОЗДНИХ блоков — это и есть доказательство.
-  // Реальный объём ≈ последний корректно прочитанный блок.
-  ipcMain.handle('usb:faketest-start', async (e, serial, vol, blockMB) => {
-    if (usbTest.running) return { ok: false, error: 'Проверка уже идёт' };
-    const m = await usbMountInfo(serial, vol);
-    if (!m) return { ok: false, error: 'Флешка не смонтирована' };
-    const blk = Math.max(16, Math.min(512, parseInt(blockMB, 10) || 64));
-    usbTest.running = true; usbTest.cancel = false;
-    const send = (obj) => { try { e.sender.send('task:event', Object.assign({ kind: 'usb-faketest' }, obj)); } catch (err) {} };
-    (async () => {
-      const mount = m.mount;
-      const dir = mount + '/ADB-FAKETEST-' + Date.now();
-      const count4M = Math.round(blk / 4);
-      const maxBlocks = 4096;
-      let written = 0;
-      try {
-        await adb.run(['-s', serial, 'shell', 'mkdir -p ' + adb.shq(dir)], { timeout: 20000 });
-        send({ stage: 'write', blk, dir });
-        // фаза записи
-        for (let i = 0; i < maxBlocks; i++) {
-          if (usbTest.cancel) { send({ stage: 'canceled', written }); break; }
-          const f = dir + '/p' + String(i).padStart(4, '0');
-          const marker = 'ADBFAKE-' + String(i).padStart(9, '0') + '-HDR';
-          const w = await adb.run(['-s', serial, 'shell',
-            `printf '${marker}' > ${adb.shq(f)} && dd if=/dev/zero bs=4M count=${count4M} >> ${adb.shq(f)} 2>/dev/null`],
-            { timeout: 300000 });
-          if (!w.ok) {
-            // ENOSPC/ошибка записи — конец реального объёма
-            send({ stage: 'wfail', at: i, written });
-            break;
-          }
-          written = i + 1;
-          send({ stage: 'write-progress', done: written, blockBytes: blk * 1024 * 1024 });
-          if (written >= maxBlocks) break;
-        }
-        // фаза чтения заголовков
-        let realBlocks = 0, wrappedAt = -1;
-        send({ stage: 'verify', written });
-        for (let i = 0; i < written; i++) {
-          if (usbTest.cancel) { send({ stage: 'canceled', written }); break; }
-          const f = dir + '/p' + String(i).padStart(4, '0');
-          const rd = await adb.run(['-s', serial, 'shell', `tail -c +1 ${adb.shq(f)} | dd bs=1 count=32 2>/dev/null`], { timeout: 60000 });
-          const head = (rd.stdout || '').trim();
-          const want = 'ADBFAKE-' + String(i).padStart(9, '0') + '-HDR';
-          if (head !== want) {
-            // прочитался ДРУГОЙ блок → память «завернулась» до этого места
-            wrappedAt = i;
-            break;
-          }
-          realBlocks = i + 1;
-          send({ stage: 'verify-progress', done: realBlocks, total: written });
-        }
-        const realBytes = realBlocks * blk * 1024 * 1024;
-        send({ stage: 'done', realBytes, writtenBlocks: written, wrappedAt, blk, canceled: usbTest.cancel });
-      } catch (err) {
-        send({ stage: 'error', error: err.message });
-      } finally {
-        try { await adb.run(['-s', serial, 'shell', 'rm -rf ' + adb.shq(dir)], { timeout: 120000 }); } catch (err) {}
-        usbTest.running = false;
-      }
-    })();
-    return { ok: true, blk };
-  });
-  ipcMain.handle('usb:faketest-cancel', async () => { usbTest.cancel = true; return { ok: true }; });
-
-
   /* ================= ассоциации файлов APK на уровне системы =================
      владелец жаловался «ассоциация не работает, должна мгновенно примениться».
      Причины: (1) Проводник не перечитывает ассоциации, пока не скажешь ему SHCNE_ASSOCCHANGED
@@ -5189,8 +5552,12 @@ const map = {
   // Shell-расширение читает настоящую иконку из APK/AAB/XAPK/APKM/APKS/APKV; для OBB — значок Android.
   // Регистрация только в HKLM: HKCU-COM на Windows 11 не активируется (проверено).
   const SHELLEXT_CLSID = '{1F869CEE-4FDA-35D9-896F-43975A87D1F6}';
+  const SHELLEXT_INFOTIP_CLSID = '{946435A5-FE96-416D-99DB-E94EE9FB46C8}';
+  const SHELLEXT_MENU_CLSID = '{DCB629FC-F86F-456F-8E24-98B9B2643A9B}';
+  const SHELLEXT_MENU_KEY = 'ApkShellext2';
+  const SHELLEXT_INFOTIP_IID = '{00021500-0000-0000-C000-000000000046}';
   const SHELLEXT_EXTS = ['apk', 'aab', 'xapk', 'apkm', 'apks', 'apkv', 'obb'];
-  const SHELLEXT_FILES = ['ApkShellext2.dll', 'ApkShellext2.dll.config', 'Google.Protobuf.dll', 'libwebp_x64.dll', 'libsharpyuv.dll'];
+  const SHELLEXT_FILES = ['ApkShellext2.dll', 'ApkShellext2.dll.config', 'Google.Protobuf.dll', 'libwebp_x64.dll', 'libsharpyuv.dll', 'ru-RU/ApkShellext2.resources.dll'];
 
   function shellextDir() {
     const base = process.env.LOCALAPPDATA || app.getPath('appData');
@@ -5259,15 +5626,29 @@ const map = {
     const missing = SHELLEXT_FILES.filter((f) => {
       try { return !fs.existsSync(path.join(dir, f)); } catch (e) { return true; }
     });
-    const codebase = await regRead('HKLM\\Software\\Classes\\CLSID\\' + SHELLEXT_CLSID + '\\InprocServer32', 'CodeBase');
+    const [codebase, infoBase, menuBase] = await Promise.all([
+      regRead('HKLM\\Software\\Classes\\CLSID\\' + SHELLEXT_CLSID + '\\InprocServer32', 'CodeBase'),
+      regRead('HKLM\\Software\\Classes\\CLSID\\' + SHELLEXT_INFOTIP_CLSID + '\\InprocServer32', 'CodeBase'),
+      regRead('HKLM\\Software\\Classes\\CLSID\\' + SHELLEXT_MENU_CLSID + '\\InprocServer32', 'CodeBase')
+    ]);
+    const okCb = (cb) => String(cb || '').replace(/\//g, '\\').toLowerCase().indexOf('shellext\\apkshellext2.dll') >= 0;
     const norm = String(codebase || '').replace(/\//g, '\\').toLowerCase();
-    const exts = {};
+    const exts = {}, info = {}, menu = {};
     for (const ext of SHELLEXT_EXTS) {
-      const v = await regRead('HKLM\\Software\\Classes\\.' + ext + '\\ShellEx\\IconHandler', '');
-      exts[ext] = String(v || '') === SHELLEXT_CLSID;
+      const base = 'HKLM\\Software\\Classes\\.' + ext + '\\';
+      const [v, vi, vm] = await Promise.all([
+        regRead(base + 'ShellEx\\IconHandler', ''),
+        regRead(base + 'ShellEx\\' + SHELLEXT_INFOTIP_IID, ''),
+        regRead(base + 'shellex\\ContextMenuHandlers\\' + SHELLEXT_MENU_KEY, '')
+      ]);
+      exts[ext] = String(v || '').toUpperCase() === SHELLEXT_CLSID;
+      info[ext] = String(vi || '').toUpperCase() === SHELLEXT_INFOTIP_CLSID;
+      menu[ext] = String(vm || '').toUpperCase() === SHELLEXT_MENU_CLSID;
     }
-    const installed = !missing.length && norm.indexOf('shellext\\apkshellext2.dll') >= 0;
-    return { ok: true, installed, dir, missing, codebase, exts };
+    const handlers = { icon: norm.indexOf('shellext\\apkshellext2.dll') >= 0, infotip: okCb(infoBase), contextMenu: okCb(menuBase) };
+    const allExts = (o) => SHELLEXT_EXTS.every((e) => o[e]);
+    const installed = !missing.length && handlers.icon && handlers.infotip && handlers.contextMenu && allExts(exts) && allExts(info) && allExts(menu);
+    return { ok: true, installed, dir, missing, codebase, exts, info, menu, handlers };
   }
 
   function shellextPsScript() {
@@ -5278,20 +5659,34 @@ const map = {
       "  $dll = Join-Path $Dir 'ApkShellext2.dll'",
       "  if (-not (Test-Path -LiteralPath $dll)) { throw 'ApkShellext2.dll не найден' }",
       "  $classes = 'HKLM:\\Software\\Classes'",
-      "  $clsidKey = Join-Path $classes ('CLSID\\' + $Clsid)",
+      "  $infotipIid = '{00021500-0000-0000-C000-000000000046}'",
+      "  $infoClsid = '{946435A5-FE96-416D-99DB-E94EE9FB46C8}'",
+      "  $menuClsid = '{DCB629FC-F86F-456F-8E24-98B9B2643A9B}'",
+      "  $menuKey = 'ApkShellext2'",
+      "  $handlers = @(",
+      "    @{ Clsid = $Clsid; Name = 'ApkShellext2.ApkIconHandler'; Desc = 'APK icon handler' },",
+      "    @{ Clsid = $infoClsid; Name = 'ApkShellext2.ApkInfoTipHandler'; Desc = 'APK infotip handler: app name, package, version' },",
+      "    @{ Clsid = $menuClsid; Name = 'ApkShellext2.ApkContextMenu'; Desc = 'APK context menu: rename, info, app stores' }",
+      "  )",
+      "  $approved = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved'",
       "  if ($Mode -eq 'install') {",
       "    $asm = [System.Reflection.AssemblyName]::GetAssemblyName($dll).FullName",
       "    $code = ([Uri]$dll).AbsoluteUri",
-      "    New-Item -Path $clsidKey -Force | Out-Null",
-      "    Set-Item -Path $clsidKey -Value 'ApkShellext2.ApkIconHandler'",
-      "    $ip = Join-Path $clsidKey 'InprocServer32'",
-      "    New-Item -Path $ip -Force | Out-Null",
-      "    Set-Item -Path $ip -Value (Join-Path $env:SystemRoot 'System32\\mscoree.dll')",
-      "    Set-ItemProperty -Path $ip -Name 'ThreadingModel' -Value 'Both'",
-      "    Set-ItemProperty -Path $ip -Name 'Class' -Value 'ApkShellext2.ApkIconHandler'",
-      "    Set-ItemProperty -Path $ip -Name 'Assembly' -Value $asm",
-      "    Set-ItemProperty -Path $ip -Name 'RuntimeVersion' -Value 'v4.0.30319'",
-      "    Set-ItemProperty -Path $ip -Name 'CodeBase' -Value $code",
+      "    New-Item -Path $approved -Force | Out-Null",
+      "    foreach ($h in $handlers) {",
+      "      $clsidKey = Join-Path $classes ('CLSID\\' + $h.Clsid)",
+      "      New-Item -Path $clsidKey -Force | Out-Null",
+      "      Set-Item -Path $clsidKey -Value $h.Name",
+      "      $ip = Join-Path $clsidKey 'InprocServer32'",
+      "      New-Item -Path $ip -Force | Out-Null",
+      "      Set-Item -Path $ip -Value (Join-Path $env:SystemRoot 'System32\\mscoree.dll')",
+      "      Set-ItemProperty -Path $ip -Name 'ThreadingModel' -Value 'Both'",
+      "      Set-ItemProperty -Path $ip -Name 'Class' -Value $h.Name",
+      "      Set-ItemProperty -Path $ip -Name 'Assembly' -Value $asm",
+      "      Set-ItemProperty -Path $ip -Name 'RuntimeVersion' -Value 'v4.0.30319'",
+      "      Set-ItemProperty -Path $ip -Name 'CodeBase' -Value $code",
+      "      Set-ItemProperty -Path $approved -Name $h.Clsid -Value $h.Desc",
+      "    }",
       "    foreach ($ext in $Exts.Split(',')) {",
       "      $extKey = Join-Path $classes ('.' + $ext)",
       "      New-Item -Path $extKey -Force | Out-Null",
@@ -5305,11 +5700,14 @@ const map = {
       "        $se = Join-Path $t 'ShellEx\\IconHandler'",
       "        New-Item -Path $se -Force | Out-Null",
       "        Set-Item -Path $se -Value $Clsid",
+      "        $si = Join-Path $t ('ShellEx\\' + $infotipIid)",
+      "        New-Item -Path $si -Force | Out-Null",
+      "        Set-Item -Path $si -Value $infoClsid",
+      "        $sm = Join-Path $t ('shellex\\ContextMenuHandlers\\' + $menuKey)",
+      "        New-Item -Path $sm -Force | Out-Null",
+      "        Set-Item -Path $sm -Value $menuClsid",
       "      }",
       "    }",
-      "    $approved = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved'",
-      "    New-Item -Path $approved -Force | Out-Null",
-      "    Set-ItemProperty -Path $approved -Name $Clsid -Value 'APK icon handler'",
       "  } else {",
       "    foreach ($ext in $Exts.Split(',')) {",
       "      $extKey = Join-Path $classes ('.' + $ext)",
@@ -5320,17 +5718,25 @@ const map = {
       "      $targets = @($extKey)",
       "      if ($prog) { $targets += (Join-Path $classes $prog) }",
       "      foreach ($t in $targets) {",
-      "        $se = Join-Path $t 'ShellEx\\IconHandler'",
-      "        if (Test-Path -LiteralPath $se) {",
-      "          $v = ''",
-      "          try { $v = [string](Get-Item -LiteralPath $se).GetValue('') } catch { }",
-      "          if ($v -eq $Clsid) { Remove-Item -LiteralPath $se -Recurse -Force }",
+      "        $checks = @(",
+      "          @{ Path = (Join-Path $t 'ShellEx\\IconHandler'); Val = $Clsid },",
+      "          @{ Path = (Join-Path $t ('ShellEx\\' + $infotipIid)); Val = $infoClsid },",
+      "          @{ Path = (Join-Path $t ('shellex\\ContextMenuHandlers\\' + $menuKey)); Val = $menuClsid }",
+      "        )",
+      "        foreach ($c in $checks) {",
+      "          if (Test-Path -LiteralPath $c.Path) {",
+      "            $v = ''",
+      "            try { $v = [string](Get-Item -LiteralPath $c.Path).GetValue('') } catch { }",
+      "            if ($v -eq $c.Val) { Remove-Item -LiteralPath $c.Path -Recurse -Force }",
+      "          }",
       "        }",
       "      }",
       "    }",
-      "    if (Test-Path -LiteralPath $clsidKey) { Remove-Item -LiteralPath $clsidKey -Recurse -Force }",
-      "    $approved = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved'",
-      "    if (Test-Path -LiteralPath $approved) { Remove-ItemProperty -Path $approved -Name $Clsid -ErrorAction SilentlyContinue }",
+      "    foreach ($h in $handlers) {",
+      "      $clsidKey = Join-Path $classes ('CLSID\\' + $h.Clsid)",
+      "      if (Test-Path -LiteralPath $clsidKey) { Remove-Item -LiteralPath $clsidKey -Recurse -Force }",
+      "      if (Test-Path -LiteralPath $approved) { Remove-ItemProperty -Path $approved -Name $h.Clsid -ErrorAction SilentlyContinue }",
+      "    }",
       "  }",
       "  Add-Type -Namespace Win32Shell -Name Notify -MemberDefinition '[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int ev, int fl, IntPtr a, IntPtr b);'",
       "  [Win32Shell.Notify]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)",
@@ -5381,8 +5787,16 @@ const map = {
         for (const f of SHELLEXT_FILES) {
           const src = path.join(bundle, f);
           if (!fs.existsSync(src)) return { ok: false, error: 'Не найден файл расширения: ' + f };
-          replaceShellextFile(src, path.join(dir, f), copyId);
+          const dst = path.join(dir, f);
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          replaceShellextFile(src, dst, copyId);
         }
+        // Язык и шаблоны ApkShellext2 хранит в HKCU\\Software\\ApkShellext2 (а не в .config)
+        await regBatch([
+          ['add', 'HKCU\\Software\\ApkShellext2', '/v', 'Language', '/t', 'REG_SZ', '/d', 'ru-RU', '/f'],
+          ['add', 'HKCU\\Software\\ApkShellext2', '/v', 'RenamePattern', '/t', 'REG_SZ', '/d', '%AppName%_%Version%', '/f'],
+          ['add', 'HKCU\\Software\\ApkShellext2', '/v', 'ToolTipPattern', '/t', 'REG_SZ', '/d', '%AppName% %Package% Версия: %Version% %Revision%', '/f']
+        ]).catch(() => {});
       }
       const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
       const scriptPath = path.join(os.tmpdir(), 'adbwc-shellext-' + id + '.ps1');
@@ -5705,6 +6119,89 @@ app.whenReady().then(async () => {
     miniOnly = !!startupFile;
     if (!miniOnly) createWindow();
     registerIpc();
+    // LocalSend: встроенный обмен файлами по Wi-Fi (protocol v2.2)
+    try {
+      const defaultDownloads = (() => { try { return app.getPath('downloads'); } catch (e) { return path.join(os.homedir(), 'Downloads'); } })();
+      let lsDir = config && config.localSendDir ? String(config.localSendDir) : defaultDownloads;
+      try { fs.mkdirSync(lsDir, { recursive: true }); } catch (e) { lsDir = defaultDownloads; }
+      localsend.init(ipcMain, {
+        saveDir: SAVE_DIR,
+        certPath: path.join(__dirname, 'localsend-cert.pfx'),
+        downloadDir: lsDir,
+        historyFile: path.join(SAVE_DIR, 'LocalSend-история.json'),
+        autoAccept: !(config && config.localSendAutoAccept === false),
+        send: sendTask,
+        openPath: (p) => shell.openPath(p),
+        onAutoAcceptChange: (v) => { try { config.localSendAutoAccept = !!v; saveConfig(); } catch (e) {} }
+      });
+      ipcMain.handle('localsend:pick-download-dir', async () => {
+        try {
+          const cur = localsend.getState().downloadDir;
+          const r = await dialog.showOpenDialog(win, { title: 'Папка для сохранения файлов LocalSend', defaultPath: cur, properties: ['openDirectory', 'createDirectory'] });
+          if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+          const dir = r.filePaths[0];
+          const st = localsend.setDownloadDir(dir);
+          if (!st || st.downloadDir !== dir) return { ok: false, error: (st && st.error) || 'Не удалось использовать выбранную папку для сохранения.' };
+          try { config.localSendDir = dir; saveConfig(); } catch (e) {}
+          return { ok: true, state: st };
+        } catch (e) { return { ok: false, error: e.message }; }
+      });
+      ipcMain.handle('localsend:pick-folder', async () => {
+        try {
+          const r = await dialog.showOpenDialog(win, { title: 'Выбрать папку для отправки', properties: ['openDirectory'] });
+          if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+          const root = r.filePaths[0];
+          const rootName = path.basename(root) || 'folder';
+          const files = [];
+          const walk = (dir) => {
+            let ents = [];
+            try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+            for (const ent of ents) {
+              const full = path.join(dir, ent.name);
+              if (ent.isDirectory()) walk(full);
+              else if (ent.isFile()) {
+                try {
+                  const st = fs.statSync(full);
+                  const rel = path.relative(root, full).replace(/\\/g, '/');
+                  files.push({ path: full, name: rootName + '/' + rel, size: st.size });
+                } catch (e) {}
+              }
+            }
+          };
+          walk(root);
+          if (!files.length) return { ok: false, error: 'В выбранной папке нет файлов' };
+          return { ok: true, files, dir: root };
+        } catch (e) { return { ok: false, error: e.message }; }
+      });
+      ipcMain.handle('localsend:clipboard', async () => {
+        try {
+          const text = clipboard.readText();
+          if (text && text.trim()) return { ok: true, kind: 'text', text };
+          const img = clipboard.readImage();
+          if (img && !img.isEmpty()) {
+            const png = img.toPNG();
+            const dir = path.join(os.tmpdir(), 'adbwifi-ls-clipboard');
+            fs.mkdirSync(dir, { recursive: true });
+            const d = new Date();
+            const p2 = (n) => String(n).padStart(2, '0');
+            const name = 'clipboard_' + d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '_' + p2(d.getHours()) + '-' + p2(d.getMinutes()) + '.png';
+            const p = path.join(dir, name);
+            fs.writeFileSync(p, png);
+            return { ok: true, kind: 'files', files: [{ path: p, name, size: png.length }] };
+          }
+          let fb = null;
+          try { fb = clipboard.readBuffer('FileNameW'); } catch (e) {}
+          if (fb && fb.length) {
+            const raw = fb.toString('utf16le').replace(/^\uFEFF/, '');
+            const paths = raw.split('\0').map(s => s.replace(/^\uFEFF/, '').trim()).filter(Boolean)
+              .map(p => p.replace(/^"|"$/g, ''))
+              .filter(p => { try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch (e) { return false; } });
+            if (paths.length) return { ok: true, kind: 'files', files: paths.map(p => ({ path: p, name: path.basename(p), size: fs.statSync(p).size })) };
+          }
+          return { ok: false, error: 'Буфер обмена пуст (нет текста, изображения или файлов)' };
+        } catch (e) { return { ok: false, error: e.message }; }
+      });
+    } catch (e) { logErr('localsend init', e.message); }
     // MCP-сервер агента — мост между ним и функциями программы
     {
       const errList = [];
@@ -6047,6 +6544,34 @@ app.whenReady().then(async () => {
             await unlockRemove(serial);
             return { ok: true };
           },
+          localSendState: async () => {
+            const st = await localsend.start();
+            return Object.assign({ ok: !!(st && st.started) }, st || {});
+          },
+          localSendSend: async ({ targets, files }) => await localsend.sendFiles({ targets, files }),
+          localSendRespond: async ({ requestId, accept }) => localsend.respondIncoming({ requestId, accept: !!accept }),
+          usbVolumes: async ({ serial }) => {
+            if (!serial) return { ok: false, error: 'Не выбрано устройство' };
+            const [rSm, rMount] = await Promise.all([
+              adb.run(['-s', serial, 'shell', 'sm list-volumes all'], { timeout: 15000 }).catch(() => ({ stdout: '' })),
+              adb.run(['-s', serial, 'shell', 'dumpsys mount'], { timeout: 15000 }).catch(() => ({ stdout: '' }))
+            ]);
+            const smVolumes = (rSm.stdout || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+            const volumes = [];
+            let cur = null;
+            for (const raw of (rMount.stdout || '').split(/\r?\n/)) {
+              const t = raw.trim();
+              const h = t.match(/^VolumeInfo\{([^}]+)\}:/);
+              if (h) { cur = { id: h[1], type: '', state: '', fsType: '', fsUuid: '', fsLabel: '', path: '' }; volumes.push(cur); continue; }
+              if (/^VolumeRecord/.test(t) || /^Disks:/.test(t)) { cur = null; continue; }
+              if (!cur) continue;
+              for (const key of ['type', 'state', 'fsType', 'fsUuid', 'fsLabel', 'path']) {
+                const m = t.match(new RegExp('(?:^|\\s)' + key + '=([^\\r\\n]*?)(?=\\s+[A-Za-z]+=|$)'));
+                if (m) { const v = m[1].trim(); if (v && v !== 'null') cur[key] = v; }
+              }
+            }
+            return { ok: true, smVolumes, volumes: volumes.filter(v => v.id) };
+          },
           mirror: async () => ({ ok: false, error: 'Зеркало доступно через UI (визуальный режим)' })
         }
       });
@@ -6107,6 +6632,7 @@ if (config.assocOn) setTimeout(() => { assocStartupRepair().catch(() => {}); }, 
     // и владелец найдёт его в Movies/ADB-WiFi-Connector (просто закрыл программу во время записи)
     // гасим ВСЕ свои дочерние процессы (A2-ревью: mirror/shell/install раньше переживали выход)
     stopMirrorAll();
+    try { localsend.stop(); } catch (e) {}
     try { clipStop(true); } catch (e) {}
     try { if (shellChild) shellChild.kill('SIGKILL'); } catch (e) {}
     try { if (installChild) installChild.kill('SIGKILL'); } catch (e) {}

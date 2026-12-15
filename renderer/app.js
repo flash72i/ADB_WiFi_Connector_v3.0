@@ -49,17 +49,30 @@ function attachClear(inputId) {
 }
 const ERR_MSG_RE = /не удалось|ошибка|невозможно|недоступен|нет подключ|отказано|занято|слишком/i;
 let snackEl = null;
-function snack(msg, ms = 3500) {
+function snack(msg, ms = 3500, opts) {
   // F19: каждая ошибка, показанная в интерфейсе, обязана попасть в журнал (app.log = только ошибки)
   if (ERR_MSG_RE.test(String(msg))) { try { window.api.uiLog(String(msg).slice(0, 400)); } catch (e) {} }
+  const o = (opts && typeof opts === 'object') ? opts : {};
   snackEl = snackEl || $('#snackbar');
   clearTimeout(snackEl._t);
-  const isErr = ERR_MSG_RE.test(String(msg)) || !!(arguments[2] && arguments[2].error);
+  const isErr = ERR_MSG_RE.test(String(msg)) || !!o.error;
+  const hasAction = typeof o.onAction === 'function';
   snackEl.innerHTML = '';
   const text = document.createElement('span');
   text.className = 'snack-text';
   text.textContent = msg;
   snackEl.appendChild(text);
+  if (hasAction && o.actionText) {
+    const act = document.createElement('button');
+    act.type = 'button'; act.className = 'snack-btn snack-action'; act.textContent = String(o.actionText);
+    act.onclick = (e) => {
+      e.stopPropagation();
+      clearTimeout(snackEl._t);
+      snackEl.classList.add('hidden');
+      try { o.onAction(); } catch (err) {}
+    };
+    snackEl.appendChild(act);
+  }
   if (isErr) {
     const copy = document.createElement('button');
     copy.type = 'button'; copy.className = 'snack-btn'; copy.textContent = 'Копировать';
@@ -77,6 +90,17 @@ function snack(msg, ms = 3500) {
     snackEl.appendChild(copy);
     snackEl.appendChild(close);
   }
+  if (hasAction) {
+    snackEl.classList.add('clickable');
+    snackEl.onclick = () => {
+      clearTimeout(snackEl._t);
+      snackEl.classList.add('hidden');
+      try { o.onAction(); } catch (err) {}
+    };
+  } else {
+    snackEl.classList.remove('clickable');
+    snackEl.onclick = null;
+  }
   snackEl.classList.remove('hidden');
   if (isErr) {
     snackEl._t = null; // ошибка остаётся, пока её не закроют или не сменят
@@ -84,7 +108,7 @@ function snack(msg, ms = 3500) {
     snackEl._t = setTimeout(() => snackEl.classList.add('hidden'), ms);
   }
 }
-function openDlg(id) { $('#' + id).classList.remove('hidden'); }
+function openDlg(id) { const o = $('#' + id); if (!o) return; o.classList.remove('hidden'); const d = o.querySelector('.dialog'); if (d) d.scrollTop = 0; }
 function closeDlg(id) { $('#' + id).classList.add('hidden'); }
 
 /* модальный ввод (замена системного диалога ввода, которого нет в Electron) */
@@ -215,7 +239,7 @@ const snd = {
 };
 document.addEventListener('click', (e) => { if (e.target.closest('.btn,.chip,.rail-item,.star')) snd.play('click'); }, true);
 const _snack = snack;
-snack = function (msg, ms) { _snack(msg, ms); snd.play(ERR_MSG_RE.test(String(msg)) ? 'err' : 'ok'); };
+snack = function (msg, ms, opts) { _snack(msg, ms, opts); snd.play(ERR_MSG_RE.test(String(msg)) ? 'err' : 'ok'); };
 
 /* ---------- тултипы в стиле приложения (F13): нативные Windows-подсказки заменены ---------- */
 (function tooltip() {
@@ -303,7 +327,12 @@ function applyTheme(theme) {
 async function loadState() {
   state = await window.api.getState();
   applyTheme(state.config.theme || 'dark');
-  // по просьбе владельца версия в интерфейсе не показывается
+  const appVer = state && state.version ? String(state.version) : '';
+  const railVer = $('#rail-version');
+  if (railVer) {
+    railVer.textContent = appVer ? ('Версия ' + appVer) : 'Версия —';
+    railVer.title = appVer ? ('ADB Wi-Fi Коннектор ' + appVer) : '';
+  }
   if ($('#tb-version')) $('#tb-version').textContent = '';
   if ($('#about-ver')) $('#about-ver').textContent = '';
   // F16: все сохранения — в «Сохранения/» рядом с программой
@@ -2542,6 +2571,8 @@ document.addEventListener('dragenter', e => {
 document.addEventListener('drop', async e => {
   const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
   if (!files.length) return;
+  // на странице LocalSend файлы принимает её собственный обработчик
+  if (document.querySelector('#page-localsend.active')) return;
   // на странице «Файлы» APK — обычный файл. Пользователь хочет его
   // СКОПИРОВАТЬ на телефон, а не установить, поэтому установщик не открываем.
   if (document.querySelector('#page-files.active')) return;
@@ -3169,6 +3200,7 @@ async function fsRender(opts) {
   if (isMtpSerial(activeSerial)) { mtpFsRender(); return; }
   hideMtpInline();
   opts = opts || {};
+  try { updateFsVolChipsActive(); } catch (e) {}
   const seq = ++fsSeq;
   // сбрасываем очереди миниатюр/иконок ПРОШЛОЙ папки — иначе догоняющие задачи
   // занимали канал и (для APK-иконок, поиск по индексному id) рисовали иконки/имена
@@ -3234,7 +3266,6 @@ box.classList.remove('fs-grid', 'fs-xl');
       <span class="mono grow2 fs-name" data-fscat="${esc(it.path)}" style="cursor:pointer" data-tip="${esc(it.path)}">${esc(it.name)}</span>
       <span class="muted small" style="max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.path.replace(/^\/sdcard\/?/, ''))}</span>
       <button class="btn btn-text btn-sm" data-fsgetp="${esc(it.path)}" data-tip="Скачать файл с телефона">Скачать</button>
-      <button class="btn btn-text btn-sm" data-fspropp="${esc(it.path)}" data-isdir="0" data-tip="Свойства">Свойства</button>
     </div>`).join('');
     } else {
       box.innerHTML = items2.map((it, i) => {
@@ -3251,18 +3282,15 @@ box.classList.remove('fs-grid', 'fs-xl');
       <span class="fs-cell-sub">${it.size ? fmtBytes(it.size) : ''}</span>
       <span class="fs-cell-actions">
         <button class="btn btn-text btn-sm" data-fsgetp="${esc(it.path)}" data-tip="Скачать на компьютер">⭳</button>
-        <button class="btn btn-text btn-sm" data-fspropp="${esc(it.path)}" data-isdir="0" data-tip="Свойства">ℹ</button>
       </span>
     </div>`;
       }).join('');
     }
     box.querySelectorAll('[data-fscat]').forEach(el => el.onclick = () => {
       const p = el.dataset.fscat; const nm = p.split('/').pop();
-      const fake = { name: nm, dir: false, path: p };
       if (IMG_RE.test(nm)) openImgViewer(p);
       else if (VID_RE.test(nm) || AUD_RE.test(nm)) openMediaPlayer(p);
       else openTextViewer(p);
-      void fake;
     });
     box.querySelectorAll('[data-fsgetp]').forEach(b => b.onclick = async () => {
       snack('Скачиваю ' + b.dataset.fsgetp.split('/').pop() + '…');
@@ -3278,11 +3306,11 @@ box.classList.remove('fs-grid', 'fs-xl');
       row.oncontextmenu = (e) => {
         e.preventDefault(); e.stopPropagation();
         const p = row.dataset.fspath; const nm = p.split('/').pop();
-        const fake = { name: nm, dir: false, path: p };
-        openFsContextMenu(e.clientX, e.clientY, fake, {
+        const fsItem = { name: nm, dir: false, path: p };
+        openFsContextMenu(e.clientX, e.clientY, fsItem, {
           path: p,
           open: () => { if (IMG_RE.test(nm)) openImgViewer(p); else if (VID_RE.test(nm) || AUD_RE.test(nm)) openMediaPlayer(p); else openTextViewer(p); },
-          props: () => openFsProps(fake),
+          props: () => openFsProps(fsItem),
           download: () => window.api.fsPull(s, p).then(res => { if (res.ok) snack('Сохранено: ' + res.file); }),
           reveal: () => fsRevealFile(p),
           refresh: fsRender
@@ -3470,11 +3498,9 @@ root.querySelectorAll('[data-fsdel]').forEach(b => b.onclick = async (e) => {
         : '<span style="position:relative;display:inline-block"><img class="fs-cell-ico" id="' + id + '" src="' + ic.src + '" alt="" data-path="' + esc(full(it.name)) + '">' + fsBadgeHtml(isApk) + '</span>'}
       <span class="fs-cell-name" id="${id}-name" data-path="${esc(full(it.name))}">${esc(it.name)}</span>
       <span class="fs-cell-sub">${it.dir ? 'папка' : fmtBytes(it.size) + (isVid ? ' · видео' : isApk ? ' · приложение' : '')}</span>
-      <span class="fs-cell-actions">
-        <button class="btn btn-text btn-sm" data-fsprop="${esc(it.name)}" data-isdir="${it.dir ? 1 : 0}" data-tip="Свойства">ℹ</button>
-        ${it.dir ? '' : '<button class="btn btn-text btn-sm" data-fsget="' + esc(it.name) + '" data-tip="Скачать на компьютер">⭳</button>'}
-        ${it.dir ? '' : '<button class="btn btn-text btn-sm" data-fsdel="' + esc(it.name) + '" data-tip="Удалить">✕</button>'}
-      </span>
+      ${it.dir ? '' : `<span class="fs-cell-actions">
+        <button class="btn btn-text btn-sm" data-fsget="${esc(it.name)}" data-tip="Скачать на компьютер">⭳</button>
+      </span>`}
     </div>`;
     }).join('') || '<div class="empty">Папка пуста</div>';
   }
@@ -3524,6 +3550,11 @@ function openFsContextMenu(x, y, it, act) {
   if (act.reveal) items.push({ t: '&#128194; Открыть расположение файла', fn: act.reveal });
   if (isArc) items.push({ t: '&#128230; Открыть архив (не распаковывая)', fn: () => openArcViewer(p, it.name) });
   if (!it.dir && act.download) items.push({ t: '&#11015; Скачать на компьютер', fn: act.download });
+  // «Отправить» на другой телефон — то же действие, что кнопка на панели выделения.
+  // Если файл отмечен галочкой вместе с другими, отправляем все отмеченные.
+  const selForSend = fsSelPaths();
+  const sendPaths = selForSend.includes(p) ? selForSend : [p];
+  items.push({ t: '&#128242; Отправить на другое устройство', fn: () => ptOpen(sendPaths) });
   items.push({ sep: true });
   // массовое выделение из контекстного меню — не кликать по одному
   items.push({ t: '&#9745; Выделить все', fn: () => {
@@ -3817,14 +3848,29 @@ $('#btn-fs-batch-get').onclick = async () => {
     return !row || row.dataset.fsdir !== '1';   // папки не скачиваем по одной кнопке
   });
   if (!paths.length) return snack('Отмечены только папки — скачивание недоступно');
+  const btn = $('#btn-fs-batch-get');
+  if (btn) btn.disabled = true;
   snack('Скачиваю ' + paths.length + ' файл(ов)…');
-  let okN = 0;
-  for (const p of paths) {
-    const r = await window.api.fsPull(s, p);
-    if (r.ok) okN++;
+  try {
+    // один диалог выбора папки на все отмеченные файлы, дальше сохраняет без вопросов
+    const r = await window.api.fsPullMany(s, paths);
+    if (!r || r.canceled) return;
+    if (!r.items) { snack('Не удалось скачать: ' + ((r && r.error) || 'ошибка'), 6000); return; }
+    const okN = r.okCount || 0;
+    if (okN === r.total) {
+      snack('Скачано ' + okN + ' файл(ов) в папку: ' + r.dir, 6000);
+      $$('#fs-list [data-fssel]').forEach(c => c.checked = false); fsBatchUpdate();
+    } else {
+      const bad = r.items.filter(x => !x.ok).slice(0, 3)
+        .map(x => (String(x.path).split('/').pop() || x.path) + ': ' + (x.error || 'ошибка')).join('; ');
+      snack('Скачано ' + okN + ' из ' + r.total + ' → ' + r.dir + '. Не удалось: ' + bad, 9000);
+      if (okN > 0) { $$('#fs-list [data-fssel]').forEach(c => { if (r.items.some(x => x.ok && x.path === c.dataset.fssel)) c.checked = false; }); fsBatchUpdate(); }
+    }
+  } catch (e) {
+    snack('Не удалось скачать: ' + e.message, 6000);
+  } finally {
+    if (btn) btn.disabled = false;
   }
-  snack('Скачано: ' + okN + ' из ' + paths.length, 5000);
-  $$('#fs-list [data-fssel]').forEach(c => c.checked = false); fsBatchUpdate();
 };
 $('#btn-fs-batch-del').onclick = async () => {
   const s = currentSerial(); if (!s) return snack('Нет устройства');
@@ -3851,15 +3897,49 @@ $('#btn-fs-batch-del').onclick = async () => {
 
 /* ================= «Переместить в… / Копировать в…» — выбор папки назначения ======= */
 const fsm = { paths: [], move: true, dir: '/sdcard', resolve: null, serial: null };
+let fsmVols = [];
+function fsmRenderVols() {
+  const box = $('#fsm-vols');
+  if (!box) return;
+  const cur = fsNormalize(fsm.dir || '/sdcard');
+  const isInternal = cur === '/sdcard' || cur === '/storage/emulated/0' || cur.startsWith('/sdcard/') || cur.startsWith('/storage/emulated/0/');
+  box.innerHTML = fsmVols.map(v => {
+    const active = v.internal ? isInternal : (cur === v.path || cur.startsWith(v.path + '/'));
+    return `<button class="chip chip-sm vol-chip${active ? ' active' : ''}" data-fsmvol="${esc(v.path)}" data-tip="${esc(v.internal ? 'Внутренняя память телефона' : 'Флешка · ' + v.path)}">${esc(v.name)}</button>`;
+  }).join('');
+  box.querySelectorAll('[data-fsmvol]').forEach(b => b.onclick = () => {
+    fsm.dir = b.dataset.fsmvol;
+    $('#fsm-path').value = fsm.dir;
+    fsmRenderList();
+  });
+}
+async function fsmLoadVolumes() {
+  const s = fsm.serial || currentSerial();
+  if (!s) { fsmVols = []; fsmRenderVols(); return; }
+  if (isMtpSerial(s)) {
+    fsmVols = [{ path: '/Внутренняя память', name: 'Внутренняя память', internal: true }];
+    fsmRenderVols();
+    return;
+  }
+  const r = await window.api.fsVolumes(s).catch(() => null);
+  const ext = ((r && r.mounts) || []).filter(m => m && m.path && !/emulated/.test(m.path));
+  fsmVols = [{ path: '/sdcard', name: 'Внутренняя память', internal: true }].concat(
+    ext.map(m => ({ path: m.path, name: fsVolDisplayName(m), internal: false, label: m.label || '' }))
+  );
+  fsmRenderVols();
+}
 function fsmRenderList() {
   const box = $('#fsm-list');
   box.innerHTML = '<div class="empty">Читаю папки…</div>';
+  fsmRenderVols();
   window.api.fsList(fsm.serial || currentSerial(), fsm.dir).then(r => {
     if (!r.ok) { box.innerHTML = '<div class="empty">Не удалось открыть: ' + esc(r.error || '') + '</div>'; return; }
+    if (r.path) fsm.dir = r.path;
     const all = r.items || [];
     const dirs = all.filter(x => x.dir);
     const files = all.filter(x => !x.dir);
     $('#fsm-path').value = fsm.dir;
+    fsmRenderVols();
     box.innerHTML = dirs.map(d => `<div class="list-row" data-fsmd="${esc(d.name)}">
       <span class="fs-ico-wrap"><img class="fs-ico" src="${window.FSICONS.iconFor('', true).src}" alt=""></span>
       <span class="grow2">${esc(d.name)}</span><span class="muted small">открыть</span></div>`).join('') +
@@ -3876,11 +3956,12 @@ function fsmRenderList() {
 function openFsMoveDialog(paths, move, firstName) {
   const s = currentSerial(); if (!s) return snack('Нет устройства');
   fsm.paths = paths; fsm.move = !!move; fsm.serial = s; fsm.resolve = null;
-  fsm.dir = fsCatKind ? '/sdcard' : (fsFlash && (fsDir + '/').startsWith(fsFlash) ? fsFlash : '/sdcard');
+  fsm.dir = fsCatKind ? '/sdcard' : ((fsFlash && (fsDir + '/').startsWith(fsFlash)) ? '/sdcard' : '/sdcard');
   $('#fsm-title').textContent = move ? 'Переместить в…' : 'Копировать в…';
   $('#btn-fsm-ok').textContent = 'СЮДА';
-  $('#fsm-sub').textContent = (move ? 'Переместить' : 'Скопировать') + ' «' + (firstName || paths[0].split('/').pop()) + '» в выбранную папку. Папку можно открыть на любом томе (память/флешка).';
+  $('#fsm-sub').textContent = (move ? 'Переместить' : 'Скопировать') + ' «' + (firstName || paths[0].split('/').pop()) + '» в выбранную папку. Нажмите на нужную флешку или «Внутренняя память», затем откройте папку.';
   openDlg('dlg-fsmove');
+  fsmLoadVolumes();
   fsmRenderList();
 }
 function openFsPickDialog(serial, startDir, title, sub, cb) {
@@ -3891,10 +3972,11 @@ function openFsPickDialog(serial, startDir, title, sub, cb) {
   $('#fsm-sub').textContent = sub || '';
   $('#btn-fsm-ok').textContent = 'Выбрать эту папку';
   openDlg('dlg-fsmove');
+  fsmLoadVolumes();
   fsmRenderList();
 }
 $('#btn-fsm-up').onclick = () => { const p = fsm.dir.replace(/\/+$/, '').split('/'); p.pop(); fsm.dir = p.join('/') || '/'; fsmRenderList(); };
-$('#btn-fsm-refresh').onclick = fsmRenderList;
+$('#btn-fsm-refresh').onclick = () => { fsmLoadVolumes(); fsmRenderList(); };
 $('#fsm-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') { fsm.dir = fsNormalize($('#fsm-path').value.trim() || '/sdcard'); fsmRenderList(); } });
 $('#btn-fsm-ok').onclick = async () => {
   const dest = fsNormalize($('#fsm-path').value.trim() || fsm.dir);
@@ -4018,134 +4100,228 @@ $('#btn-arc-extract-sel').onclick = async () => {
 
 /* ================= ИНСТРУМЕНТЫ USB/OTG-ФЛЕШКИ ================================== */
 let usbVol = null;
+let usbVolsCache = [];
+let usbInfoCache = null;
+let usbLabelAuto = '';
+
+function usbVolBase(m) { return String((m && m.path) || '').split('/').pop(); }
+function fsVolDisplayName(m) {
+  const p = String((m && m.path) || '');
+  const base = p.split('/').pop();
+  const lbl = m && m.label ? String(m.label).trim() : '';
+  if (/emulated/.test(p)) return 'Внутренняя память';
+  if (lbl) return 'Флешка ' + lbl;
+  if (/^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$/.test(base)) return 'Флешка ' + base;
+  return 'USB-накопитель ' + base;
+}
+function usbFsName(fs) {
+  const f = String(fs || '').toLowerCase();
+  if (!f) return 'неизвестна';
+  if (f === 'vfat' || f === 'fat' || f === 'fat32' || f === 'msdos') return 'FAT32';
+  if (f === 'exfat') return 'exFAT';
+  if (f === 'ntfs') return 'NTFS';
+  if (f === 'ext4' || f === 'ext3' || f === 'ext2') return f;
+  if (f === 'f2fs') return 'F2FS';
+  return String(fs);
+}
+function usbExtVolumes(r) {
+  return ((r && r.mounts) || []).filter(m => m && m.path && !/emulated/.test(m.path));
+}
+function usbUpdateButtons() {
+  const has = !!usbVol;
+  ['btn-usb-check', 'btn-usb-eject', 'btn-usb-label', 'btn-usb-format'].forEach(id => {
+    const b = document.getElementById(id);
+    if (b) b.disabled = !has;
+  });
+}
+function usbShowResult(kind, text) {
+  const el = $('#usb-result');
+  if (!el) return;
+  el.className = 'usb-result' + (kind ? ' ' + kind : '');
+  el.textContent = String(text == null ? '' : text);
+  el.classList.remove('hidden');
+  setTimeout(() => { try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {} }, 30);
+}
+function usbHideResult() {
+  const el = $('#usb-result');
+  if (el) { el.classList.add('hidden'); el.textContent = ''; }
+}
+function usbFillSelect(ext, wantVol) {
+  const sel = $('#usb-vol-select');
+  usbVolsCache = ext;
+  if (!sel) return '';
+  sel.innerHTML = ext.length ? ext.map(m => {
+    const b = usbVolBase(m);
+    const name = fsVolDisplayName(m);
+    const fs = m.fsType ? ' · ' + usbFsName(m.fsType) : '';
+    return `<option value="${esc(b)}">${esc(name)}${esc(fs)} — /storage/${esc(b)}</option>`;
+  }).join('') : '<option value="">Флешка не найдена</option>';
+  sel.disabled = !ext.length;
+  const want = wantVol && ext.some(m => usbVolBase(m) === wantVol) ? wantVol : (ext[0] ? usbVolBase(ext[0]) : '');
+  usbVol = want || null;
+  sel.value = usbVol || '';
+  usbUpdateButtons();
+  return usbVol;
+}
 async function openUsbTools(vol) {
   const s = currentSerial();
   if (!s) return snack('Нет подключённого устройства');
   const r = await window.api.fsVolumes(s).catch(() => null);
-  const ext = ((r && r.mounts) || []).filter(m => m && m.path && !/emulated/.test(m.path));
-  const base = (m) => String(m.path).split('/').pop();
-  const sel = $('#usb-vol-select');
-  if (sel) {
-    sel.innerHTML = ext.length ? ext.map(m => {
-      const b = base(m);
-      const nm = /^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$/.test(b) ? 'Флешка ' + b : 'SD-карта ' + b;
-      return `<option value="${esc(b)}">${esc(nm)} — /storage/${esc(b)}</option>`;
-    }).join('') : '<option value="">Флешка не найдена</option>';
-    sel.disabled = !ext.length;
-  }
-  const want = vol && ext.some(m => base(m) === vol) ? vol : (ext[0] ? base(ext[0]) : '');
-  usbVol = want || null;
-  if (sel) sel.value = usbVol || '';
-  const has = !!usbVol;
-  ['btn-usb-refresh', 'btn-usb-check', 'btn-usb-eject', 'btn-usb-label', 'btn-usb-format', 'btn-usb-fake'].forEach(id => {
-    const b = document.getElementById(id);
-    if (b) b.disabled = !has;
-  });
-  $('#usb-info').textContent = has ? 'Читаю данные тома…' : 'Флешка не найдена. Вставьте USB-накопитель в устройство — инструменты станут активны.';
+  const ext = usbExtVolumes(r);
+  usbFillSelect(ext, vol);
+  $('#usb-info').innerHTML = usbVol ? '<div class="muted small">Читаю данные тома…</div>' : '<div class="muted small">Флешка не найдена. Вставьте USB-накопитель или карту памяти в устройство — инструменты станут активны.</div>';
   $('#usb-log').textContent = '';
+  usbHideResult();
   openDlg('dlg-usbtools');
-  if (has) usbRefreshInfo();
+  if (usbVol) usbRefreshInfo({ setLabel: true });
 }
 $('#usb-vol-select').onchange = () => {
   usbVol = $('#usb-vol-select').value || null;
-  if (usbVol) usbRefreshInfo();
-  else $('#usb-info').textContent = 'Флешка не найдена. Вставьте USB-накопитель в устройство — инструменты станут активны.';
+  usbUpdateButtons();
+  if (usbVol) usbRefreshInfo({ setLabel: true });
+  else $('#usb-info').innerHTML = '<div class="muted small">Флешка не найдена. Вставьте USB-накопитель или карту памяти в устройство — инструменты станут активны.</div>';
 };
-async function usbRefreshInfo() {
-  const s = currentSerial(); if (!s || !usbVol) return;
-  $('#usb-info').textContent = 'Читаю данные тома…';
+async function usbRefreshAll() {
+  const s = currentSerial(); if (!s) return;
+  const r = await window.api.fsVolumes(s).catch(() => null);
+  const ext = usbExtVolumes(r);
+  usbFillSelect(ext, usbVol);
+  if (usbVol) await usbRefreshInfo({ setLabel: false });
+  else $('#usb-info').innerHTML = '<div class="muted small">Флешка не найдена. Вставьте USB-накопитель или карту памяти в устройство — инструменты станут активны.</div>';
+  renderFsVolumes();
+}
+async function usbRefreshInfo(opts) {
+  opts = opts || {};
+  const s = currentSerial(); if (!s || !usbVol) return null;
+  const infoBox = $('#usb-info');
+  infoBox.innerHTML = '<div class="muted small">Читаю данные тома…</div>';
   const r = await window.api.usbInfo(s, usbVol);
-  if (!r.ok) { $('#usb-info').textContent = 'Ошибка: ' + (r.error || ''); return; }
-  const parts = ['Том: /storage/' + usbVol];
-  if (r.fstype) parts.push('ФС: ' + r.fstype);
-  if (r.dev) parts.push('устройство: ' + r.dev);
-  if (r.total) parts.push('объём: ' + r.total + 'К, занято ' + r.used + 'К, свободно ' + r.free + 'К');
-  if (r.mounted === false) parts.push('НЕ СМОНТИРОВАНА');
-  $('#usb-info').textContent = parts.join(' · ');
+  if (!r.ok) { infoBox.innerHTML = '<div class="muted small">Ошибка: ' + esc(r.error || '') + '</div>'; return null; }
+  usbInfoCache = r;
+  const m = usbVolsCache.find(x => usbVolBase(x) === usbVol) || { path: '/storage/' + usbVol };
+  const fsName = usbFsName(r.fstype || m.fsType);
+  const name = r.label ? String(r.label) : (m.label ? String(m.label) : fsVolDisplayName(m));
+  const rows = [
+    ['Имя флешки', name],
+    ['Файловая система', fsName],
+    ['Общий объём', r.totalBytes ? fmtBytesLong(r.totalBytes) : '—'],
+    ['Занято', r.usedBytes != null ? fmtBytesLong(r.usedBytes) + (r.totalBytes ? ' (' + Math.round(r.usedBytes * 100 / r.totalBytes) + '%)' : '') : '—'],
+    ['Свободно', r.freeBytes != null ? fmtBytesLong(r.freeBytes) : '—'],
+    ['Состояние', r.mounted === false ? 'не смонтирована' : 'смонтирована']
+  ];
+  infoBox.innerHTML = rows.map(x => '<div class="prop-row"><b>' + esc(x[0]) + ':</b><span>' + esc(x[1] || '—') + '</span></div>').join('');
+  const lblInput = $('#usb-label');
+  if (lblInput) {
+    const curLbl = r.label || '';
+    if (opts.setLabel || !lblInput.value.trim() || lblInput.value.trim() === usbLabelAuto) {
+      lblInput.value = curLbl;
+      usbLabelAuto = curLbl;
+    }
+    lblInput.placeholder = curLbl ? ('Название (метка) — сейчас: ' + curLbl) : 'Название (метка) флешки';
+  }
+  return r;
 }
 function usbLog(t) { const el = $('#usb-log'); el.textContent += t + '\n'; el.scrollTop = el.scrollHeight; }
-$('#btn-usb-refresh').onclick = usbRefreshInfo;
+$('#btn-usb-refresh').onclick = async () => { await usbRefreshAll(); usbLog('Список флешек и сведения обновлены.'); };
 $('#btn-usb-check').onclick = async () => {
-  const s = currentSerial(); if (!s) return;
-  usbLog('Проверяю файловую систему (попробую fsck, иначе перемонтирование)…');
-  const r = await window.api.usbCheck(s, usbVol);
-  usbLog((r.ok ? '✓ ' : '✗ ') + (r.tool ? r.tool + ': ' : '') + (r.message || r.error || ''));
-  if (r.ok) snack('Проверка завершена — подробности в журнале ниже');
+  const s = currentSerial(); if (!s || !usbVol) return;
+  const btn = $('#btn-usb-check');
+  if (btn) btn.disabled = true;
+  usbShowResult('', 'Проверяю файловую систему… На несколько секунд флешка отключится и снова подключится — это штатная проверка Android.');
+  usbLog('Проверка файловой системы: Android проверит её при повторном подключении флешки…');
+  try {
+    const r = await window.api.usbCheck(s, usbVol);
+    usbLog((r.ok ? '✓ ' : '✗ ') + (r.message || r.error || ''));
+    usbShowResult(r.ok ? 'ok' : 'err', r.ok ? (r.message || 'Проверка завершена.') : ('Проверка не выполнена: ' + (r.error || 'ошибка')));
+    if (r.ok) { await usbRefreshAll(); snack('Проверка файловой системы завершена'); }
+  } catch (e) {
+    usbLog('✗ ' + e.message);
+    usbShowResult('err', 'Проверка не выполнена: ' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 };
 $('#btn-usb-eject').onclick = async () => {
-  const s = currentSerial();
+  const s = currentSerial(); if (!s || !usbVol) return;
   const r = await window.api.usbEject(s, usbVol);
   snack(r.message || (r.ok ? 'Извлечено' : 'Не удалось извлечь'));
   if (r.ok) { closeDlg('dlg-usbtools'); renderFsVolumes(); }
 };
 $('#btn-usb-label').onclick = async () => {
-  const s = currentSerial();
+  const s = currentSerial(); if (!s || !usbVol) return;
   const label = $('#usb-label').value.trim();
-  if (!label) return snack('Введите метку тома');
-  const yes = await uiConfirm('Смена метки', 'Метка меняется ПЕРЕСОЗДАНИЕМ файловой системы — ВСЕ ДАННЫЕ будут стёрты. Продолжить?');
-  if (!yes || !yes.ok) return;
-  usbLog('Меняю метку на «' + label + '»…');
-  const r = await window.api.usbLabel(s, usbVol, label);
-  usbLog((r.ok ? '✓ ' : '✗ ') + (r.message || r.error || ''));
-};
-$('#btn-usb-format').onclick = async () => {
-  const s = currentSerial();
-  const label = $('#usb-label').value.trim();
-  const yes = await uiConfirm('Форматирование', 'ПОЛНОСТЬЮ отформатировать флешку ' + usbVol + '? ВСЕ ДАННЫЕ БУДУТ СТЁРТЫ.');
-  if (!yes || !yes.ok) return;
-  usbLog('Форматирую…');
-  const r = await window.api.usbFormat(s, usbVol, label || null);
-  usbLog((r.ok ? '✓ ' : '✗ ') + (r.message || r.error || ''));
-  for (const w of (r.warnings || [])) usbLog('· ' + w);
-  if (r.ok) snack('Форматирование выполнено');
-};
-$('#btn-usb-fake').onclick = async () => {
-  const s = currentSerial();
-  const blk = +$('#usb-fake-blk').value || 64;
-  $('#usb-fake-progress').classList.remove('hidden');
-  $('#usb-fake-bar').style.width = '0%';
-  $('#usb-fake-status').textContent = 'Запускаю проверку памяти…';
-  $('#btn-usb-fake-cancel').classList.remove('hidden');
-  $('#btn-usb-fake').disabled = true;
-  const r = await window.api.usbFakeTestStart(s, usbVol, blk);
-  if (!r.ok) { $('#usb-fake-status').textContent = r.error || 'не удалось начать'; $('#btn-usb-fake').disabled = false; $('#btn-usb-fake-cancel').classList.add('hidden'); $('#usb-fake-progress').classList.add('hidden'); }
-};
-$('#btn-usb-fake-cancel').onclick = () => window.api.usbFakeTestCancel();
-function usbFakeEvent(ev) {
-  const bar = $('#usb-fake-bar'), st = $('#usb-fake-status');
-  if (!st) return;
-  if (ev.stage === 'write') { st.textContent = 'Заливаю флешку блоками по ' + ev.blk + ' МБ (записываются маркеры)…'; }
-  else if (ev.stage === 'write-progress') {
-    const mb = ev.done * (ev.blockBytes / 1048576);
-    st.textContent = 'Записано: ' + (mb >= 1024 ? (mb / 1024).toFixed(1) + ' ГБ' : Math.round(mb) + ' МБ') + ' — не выдёргивайте флешку';
-    bar.style.width = Math.min(70, ev.done * 2) + '%';
+  if (!label) { usbShowResult('err', 'Введите новое название (метку) флешки.'); return snack('Введите название (метку) флешки'); }
+  const btn = $('#btn-usb-label');
+  if (btn) btn.disabled = true;
+  usbLog('Меняю метку тома на «' + label + '» без форматирования…');
+  usbShowResult('', 'Запрашиваю root-доступ… Если телефон рутирован, подтвердите запрос Magisk / KernelSU на экране телефона.');
+  try {
+    const r = await window.api.usbLabel(s, usbVol, label);
+    usbLog((r.ok ? '✓ ' : '✗ ') + (r.message || r.error || ''));
+    for (const w of (r.warnings || [])) usbLog('· ' + w);
+    usbShowResult(r.ok ? 'ok' : (r.noRoot ? 'warn' : 'err'), r.ok ? (r.message || 'Метка изменена.') : (r.error || 'Не удалось изменить метку.'));
+    if (r.ok) { await usbRefreshAll(); snack('Метка тома изменена'); }
+  } catch (e) {
+    usbLog('✗ ' + e.message);
+    usbShowResult('err', 'Не удалось изменить метку: ' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
-  else if (ev.stage === 'wfail') { st.textContent = 'Запись остановилась на блоке ' + ev.at + ' (конец реального объёма). Проверяю…'; bar.style.width = '75%'; }
-  else if (ev.stage === 'verify') { st.textContent = 'Читаю маркеры назад (' + ev.written + ' блоков)…'; bar.style.width = '80%'; }
-  else if (ev.stage === 'verify-progress') { st.textContent = 'Проверено: ' + ev.done + ' / ' + ev.total; bar.style.width = (80 + 18 * ev.done / Math.max(1, ev.total)) + '%'; }
-  else if (ev.stage === 'done') {
-    $('#btn-usb-fake').disabled = false;
-    $('#btn-usb-fake-cancel').classList.add('hidden');
-    bar.style.width = '100%';
-    const real = ev.realBytes || 0;
-    const realTxt = real >= 1073741824 ? (real / 1073741824).toFixed(2) + ' ГБ' : Math.round(real / 1048576) + ' МБ';
-    if (ev.canceled) { st.textContent = 'Проверка остановлена. Успешно проверено: ' + realTxt; return; }
-    if (ev.wrappedAt >= 0 || ev.wfail != null) {
-      st.innerHTML = '✗ ФЕЙКОВАЯ ПАМЯТЬ: реальный объём ≈ <b>' + realTxt + '</b>. Запись «завернулась» на блоке ' +
-        (ev.wrappedAt >= 0 ? ev.wrappedAt : '(запись кончилась раньше)');
-      usbLog('РЕЗУЛЬТАТ: реальный объём ≈ ' + realTxt + ' (маркеры совпали до блока ' + (ev.wrappedAt >= 0 ? ev.wrappedAt - 1 : ev.writtenBlocks - 1) + ')');
-      usbLog('Что делать: сохраняйте на неё не больше ' + realTxt + '; честный объём можно задать утилитой производителя (SD Card Formatter / H2testw после подключения к ПК).');
-      snack('Похоже на фейковую память: реальный объём ≈ ' + realTxt, 10000);
-    } else {
-      st.innerHTML = '✓ Память ЧЕСТНАЯ: все ' + ev.writtenBlocks + ' блоков прочитались верно (≥ ' + realTxt + ')';
-      usbLog('РЕЗУЛЬТАТ: память честная, проверено ≥ ' + realTxt);
-      snack('Память оригинальная (проверено ≥ ' + realTxt + ')', 8000);
-    }
+};
+function usbTargetFs(info, m) {
+  let fs = info && info.autoFs;
+  if (!fs) {
+    const bytes = info && info.totalBytes ? info.totalBytes : 0;
+    fs = bytes > 32896 * 1024 * 1024 ? 'exfat' : 'vfat';
   }
-  else if (ev.stage === 'error') { $('#btn-usb-fake').disabled = false; $('#btn-usb-fake-cancel').classList.add('hidden'); st.textContent = 'Ошибка: ' + (ev.error || ''); }
-  else if (ev.stage === 'canceled') { st.textContent = 'Остановлено.'; }
+  return fs;
 }
-
+function usbFmtRowsHtml(r, m) {
+  const name = r.label || m.label || fsVolDisplayName(m);
+  const curFs = usbFsName(r.fstype || m.fsType);
+  const targetFs = usbFsName(usbTargetFs(r, m));
+  return [
+    ['Имя флешки', name],
+    ['Объём', r.totalBytes ? fmtBytesLong(r.totalBytes) : '—'],
+    ['Сейчас на флешке', curFs],
+    ['Файловая система после форматирования', targetFs]
+  ].map(x => '<div class="prop-row"><b>' + esc(x[0]) + ':</b><span>' + esc(x[1]) + '</span></div>').join('');
+}
+$('#btn-usb-format').onclick = async () => {
+  const s = currentSerial(); if (!s || !usbVol) return;
+  const r = await usbRefreshInfo({ setLabel: false });
+  const info = r || usbInfoCache || { ok: true };
+  const m = usbVolsCache.find(x => usbVolBase(x) === usbVol) || { path: '/storage/' + usbVol };
+  const targetFsRaw = usbTargetFs(info, m);
+  const targetFs = usbFsName(targetFsRaw);
+  const big = targetFsRaw === 'exfat';
+  $('#usbformat-info').innerHTML = usbFmtRowsHtml(info, m);
+  $('#usbformat-fs').innerHTML =
+    '<div class="prop-row"><b>Файловая система:</b><span>' + esc(targetFs) + ' — Android выбирает автоматически (FAT32 до 32 ГБ, exFAT больше). Все файлы будут удалены.</span></div>' +
+    '<div class="prop-row"><b>После форматирования:</b><span>Флешка автоматически смонтируется и снова появится в списке. Файловую систему Android выбирает сам; метку потом можно сменить кнопкой «Сменить метку» (если на телефоне есть root-доступ).</span></div>';
+  openDlg('dlg-usbformat');
+};
+$('#btn-usbformat-go').onclick = async () => {
+  const s = currentSerial(); if (!s || !usbVol) return;
+  const btn = $('#btn-usbformat-go');
+  if (btn) btn.disabled = true;
+  closeDlg('dlg-usbformat');
+  usbLog('Форматирую флешку…');
+  snack('Форматирую флешку…', 8000);
+  try {
+    const r = await window.api.usbFormat(s, usbVol, null);
+    usbLog((r.ok ? '✓ ' : '✗ ') + (r.message || r.error || ''));
+    for (const w of (r.warnings || [])) usbLog('· ' + w);
+    usbShowResult(r.ok ? 'ok' : 'err', r.ok ? (r.message || 'Форматирование выполнено.') : ('Форматирование не выполнено: ' + (r.error || 'ошибка')));
+    if (r.ok) {
+      if (r.vol) usbVol = r.vol;
+      snack('Форматирование выполнено');
+      await usbRefreshAll();
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
 /* свойства файла/папки (F6); + распаковка архивов, открытие текста/PDF/HTML,
    родная иконка и имя APK-файла с телефона, Android-бейдж на иконке */
 async function fsInstallApk(it, path) {
@@ -4352,6 +4528,7 @@ async function renderFsVolumes() {
     : '';
   if (!s) {
     box.innerHTML = mtpChips;
+    box.dataset.volSig = '';
     bindMtpChips(box);
     fsFlash = null;
     return;
@@ -4369,18 +4546,18 @@ async function renderFsVolumes() {
   const internal = mounts.find(m => /emulated/.test(m.path));
   const external = mounts.filter(m => !/emulated/.test(m.path));
   fsFlash = external.length ? external[0].path : null;
-  const label = m => {
-    const base = m.path.split('/').pop();
-    if (/^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$/.test(base)) return 'Флешка ' + base;
-    if (/emulated/.test(m.path)) return 'Внутренняя память';
-    return 'SD-карта ' + base;
-  };
+  // если набор томов не изменился — не перерисовываем чипы (автоопрос раз в 2.5 с)
+  const volSig = JSON.stringify({ m: mounts.map(x => [x.path, x.label || '', x.fsType || '']), mtp: mtpChips, root: !!(r && r.root) });
+  if (box.dataset.volSig === volSig) { updateFsVolChipsActive(); return; }
+  box.dataset.volSig = volSig;
+  const label = m => fsVolDisplayName(m);
+  const activeVol = external.find(m => fsDir === m.path || fsDir.startsWith(m.path + '/'));
   box.innerHTML = external.map(m =>
-    `<button class="chip vol-chip" data-vol="${esc(m.path)}" data-tip="Открыть ${esc(label(m))}: ${esc(m.path)} (правая кнопка — меню)">
+    `<button class="chip vol-chip${activeVol && activeVol.path === m.path ? ' active' : ''}" data-vol="${esc(m.path)}" data-tip="Открыть ${esc(label(m))}${m.fsType ? ' (' + esc(usbFsName(m.fsType)) + ')' : ''}: ${esc(m.path)} (правая кнопка — меню)">
       <img src="${SD_ICON_SVG}" alt="">${esc(label(m))}</button>`
   ).join('') +
     mtpChips +
-    `<span class="usb-tools-wrap" data-tip="${esc(external.length ? 'Форматирование, метка тома, проверка ошибок и проверка на фейковую память. Выберите флешку в открывшемся окне.' : 'Флешка не найдена. Вставьте USB-накопитель в устройство — инструменты станут активны.')}"><button class="chip" id="btn-usb-tools"${external.length ? '' : ' disabled'}>⚙ Инструменты флешки</button></span>` +
+    `<span class="usb-tools-wrap" data-tip="${esc(external.length ? 'Форматирование, смена метки тома и проверка файловой системы. Выберите флешку в открывшемся окне.' : 'Флешка не найдена. Вставьте USB-накопитель в устройство — инструменты станут активны.')}"><button class="chip" id="btn-usb-tools"${external.length ? '' : ' disabled'}>⚙ Инструменты флешки</button></span>` +
     (external.length ? '<span class="muted small" data-tip="Кнопки «На флешку»/«На телефон» появляются у файлов, когда флешка вставлена">обмен телефон ⟷ флешка включён</span>' : '<span class="muted small">флешка не вставлена — инструменты неактивны</span>');
   bindMtpChips(box);
   box.querySelectorAll('[data-vol]').forEach(b => {
@@ -4400,8 +4577,33 @@ async function renderFsVolumes() {
   });
   const ut = document.getElementById('btn-usb-tools');
   if (ut && external.length) ut.onclick = () => openUsbTools(fsFlash ? fsFlash.split('/').pop() : String(external[0].path).split('/').pop());
+  updateFsVolChipsActive();
   renderFsSysVolumes(r);
 }
+
+// подсветка чипа флешки, внутри которой сейчас открыта папка
+function updateFsVolChipsActive() {
+  const box = document.getElementById('fs-volumes');
+  if (!box) return;
+  box.querySelectorAll('[data-vol]').forEach(b => {
+    const p = b.dataset.vol || '';
+    b.classList.toggle('active', !!p && (fsDir === p || fsDir.startsWith(p + '/')));
+  });
+}
+
+// Автоопределение вставленных/извлечённых флешек и карт (в т.ч. картридера с несколькими
+// томами): пока открыта вкладка «Файлы», раз в 2.5 с перечитываем тома; перерисовка —
+// только если их состав изменился (см. volSig выше).
+setInterval(() => {
+  try {
+    if (document.hidden) return;
+    const page = document.getElementById('page-files');
+    if (!page || !page.classList.contains('active')) return;
+    const s = currentSerial();
+    if (!s || isMtpSerial(s)) return;
+    renderFsVolumes();
+  } catch (e) {}
+}, 2500);
 
 /* системные разделы — отдельные чипы с честным статусом доступа */
 function renderFsSysVolumes(r) {
@@ -5583,7 +5785,7 @@ $('#btn-fs-up').onclick = () => {
   if (isMtpSerial(activeSerial)) { if (mtpInlineState.path.length) { const parent = '/' + mtpInlineState.path.slice(0, -1).join('/'); mtpNavigate(parent || '/'); } return; }
   const p = fsDir.replace(/\/+$/, '').split('/'); p.pop(); fsNavigate(p.join('/') || '/');
 };
-$('#btn-fs-refresh').onclick = () => { if (isMtpSerial(activeSerial)) return mtpFsRender(); fsCatCache = {}; fsCatCounts = {}; renderFsQuick(); fsRender(); };
+$('#btn-fs-refresh').onclick = () => { if (isMtpSerial(activeSerial)) return mtpFsRender(); fsCatCache = {}; fsCatCounts = {}; renderFsQuick(); fsRender(); renderFsVolumes(); };
 {
   const fsSortEl = $('#fs-sort');
   if (fsSortEl) {
@@ -7354,9 +7556,10 @@ async function shellextRefresh() {
   if (label) {
     if (!st) label.textContent = 'Не удалось проверить состояние';
     else if (on) {
-      const all = Object.values(st.exts || {}).every(Boolean);
-      label.textContent = 'Установлено: ' + st.dir + (all ? '' : ' (часть форматов не зарегистрирована)');
-    } else label.textContent = 'Не установлено — значки общие для всех файлов';
+      const all = Object.values(st.exts || {}).every(Boolean) && Object.values(st.info || {}).every(Boolean) && Object.values(st.menu || {}).every(Boolean);
+      label.textContent = 'Установлено: иконки, подсказки и меню APK · ' + st.dir + (all ? '' : ' (часть форматов не зарегистрирована)');
+    } else if (st && st.exts && Object.values(st.exts).some(Boolean)) label.textContent = 'Установлены только иконки — включите переключатель ещё раз, чтобы добавить подсказки и меню';
+    else label.textContent = 'Не установлено — значки общие для всех файлов';
   }
   return st;
 }
@@ -7365,16 +7568,16 @@ async function shellextRefresh() {
   if (cb) cb.onchange = async () => {
     const on = cb.checked;
     if (on) {
-      const ok = await confirmOnce('confirm.shellext', 'Иконки в Проводнике', 'Установка потребует подтверждения администратора Windows (UAC). После установки Проводник нужно перезапустить. Продолжить?');
+      const ok = await confirmOnce('confirm.shellext', 'Проводник: APK', 'Установка потребует подтверждения администратора Windows (UAC). После установки Проводник нужно перезапустить. Продолжить?');
       if (!ok.ok) { cb.checked = false; return; }
       snack('Устанавливаю расширение… подтвердите запрос администратора');
       const r = await window.api.shellextInstall().catch(() => null);
       if (!r || !r.ok) { cb.checked = false; snack('Не удалось установить: ' + ((r && r.error) || 'ошибка'), 12000); shellextRefresh(); return; }
-      snack('Иконки установлены. Перезапустите Проводник, чтобы они появились.', 10000);
+      snack('Установлено: иконки, подсказки и меню APK. Перезапустите Проводник, чтобы они появились.', 10000);
       const r2 = await confirmOnce('confirm.shellext.restart', 'Перезапуск Проводника', 'Перезапустить Проводник сейчас? Все окна Проводника закроются и откроются заново.');
       if (r2.ok) { await window.api.restartExplorer().catch(() => null); snack('Проводник перезапущен'); }
     } else {
-      const ok = await confirmOnce('confirm.shellext.off', 'Иконки в Проводнике', 'Удалить расширение и вернуть общий значок для всех файлов?');
+      const ok = await confirmOnce('confirm.shellext.off', 'Проводник: APK', 'Удалить расширение (иконки, подсказки и меню APK) и вернуть общий значок для всех файлов?');
       if (!ok.ok) { cb.checked = true; return; }
       const r = await window.api.shellextUninstall().catch(() => null);
       if (!r || !r.ok) snack('Не удалось удалить: ' + ((r && r.error) || 'ошибка'), 12000);
@@ -7504,8 +7707,6 @@ window.api.onTask(async ev => {
       snack('Архив: ' + (ev.msg || ev.stage) + (ev.total ? ' (' + (ev.done || 0) + '/' + ev.total + ')' : ''));
       void pct;
     } else if (ev.stage === 'err') snack(ev.msg || 'Часть файлов не вошла в архив', 6000);
-  } else if (ev.kind === 'usb-faketest') {
-    usbFakeEvent(ev);
   } else if (ev.kind === 'mirror-stopped') {
     // генерационная защита: стоп СТАРОЙ сессии не убивает новую (переключение режимов)
     if (mirrorOn && ev.gen === mirrorGen) {
@@ -7558,6 +7759,7 @@ function goPage(name, opts) {
   if (name === 'apk') renderApkTargets();
   if (name === 'camera' && window.cameraPageEnter) window.cameraPageEnter();
   if (name === 'mic' && window.micPageEnter) window.micPageEnter();
+  if (name === 'localsend' && window.lsPageEnter) window.lsPageEnter();
     if (name === 'tools') setTimeout(() => { try { unlockRefresh(); } catch (e) {} }, 120);
 }
 
@@ -7593,10 +7795,10 @@ function goPage(name, opts) {
   await refreshDevices();
   initTerminalLib(); // после загрузки конфига: миграция favCmds + свои команды
   const h = location.hash.replace('#', '');
-  if (['devices', 'tools', 'settings', 'files', 'apps', 'apk'].includes(h)) goPage(h);
+  if (['devices', 'tools', 'settings', 'files', 'apps', 'apk', 'localsend'].includes(h)) goPage(h);
   window.addEventListener('hashchange', () => {
     const p = location.hash.replace('#', '');
-    if (['devices', 'tools', 'settings', 'files', 'apps', 'apk'].includes(p)) goPage(p);
+    if (['devices', 'tools', 'settings', 'files', 'apps', 'apk', 'localsend'].includes(p)) goPage(p);
   });
   // не опрашиваем adb, пока окно скрыто; при возврате видимости обновляем сразу
   // частый опрос (2,5 с) — USB-телефон, воткнутый в кабель, появляется почти сразу

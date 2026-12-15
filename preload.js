@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('api', {
   shellStop: invoke('shell:stop'),
   fsList: invoke('fs:list'),
   fsPull: invoke('fs:pull'),
+  fsPullMany: invoke('fs:pull-many'),
   fsPush: invoke('fs:push'),
   fsPhoneTransfer: invoke('fs:phone-transfer'),
   dragPrepare: invoke('drag:prepare'),      // РїРѕРґРіРѕС‚РѕРІРёС‚СЊ С„Р°Р№Р»/РїР°РїРєСѓ Рє РїРµСЂРµС‚Р°СЃРєРёРІР°РЅРёСЋ РЅР° РџРљ
@@ -174,8 +175,18 @@ contextBridge.exposeInMainWorld('api', {
   usbLabel: invoke('usb:label'),
   usbCheck: invoke('usb:check'),
   usbEject: invoke('usb:eject'),
-  usbFakeTestStart: invoke('usb:faketest-start'),
-  usbFakeTestCancel: invoke('usb:faketest-cancel'),
+  lsStart: invoke('localsend:start'),
+  lsGetState: invoke('localsend:get-state'),
+  lsRefresh: invoke('localsend:refresh'),
+  lsSetVisible: invoke('localsend:set-visible'),
+  lsSend: invoke('localsend:send'),
+  lsRespond: invoke('localsend:respond'),
+  lsOpenFolder: invoke('localsend:open-folder'),
+  lsGetHistory: invoke('localsend:get-history'),
+  lsSetAutoAccept: invoke('localsend:set-auto-accept'),
+  lsPickDownloadDir: invoke('localsend:pick-download-dir'),
+  lsPickFolder: invoke('localsend:pick-folder'),
+  lsClipboard: invoke('localsend:clipboard'),
   miniClose: () => ipcRenderer.send('mini:close'), // Р·Р°РєСЂС‹С‚СЊ РјРёРЅРё-РѕРєРЅРѕ APK (window.close Р·Р°РїСЂРµС‰С‘РЅ РІ sandbox)
   miniOpenMain: () => ipcRenderer.send('mini:open-main'), // РѕС‚РєСЂС‹С‚СЊ РѕСЃРЅРѕРІРЅСѓСЋ РїСЂРѕРіСЂР°РјРјСѓ РёР· СѓСЃС‚Р°РЅРѕРІС‰РёРєР°
   trayMenu: (m) => ipcRenderer.send('traymenu:' + m),

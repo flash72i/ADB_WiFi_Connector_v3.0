@@ -724,6 +724,38 @@ function logicTools() {
     async unlock_delkey(key) {
       return this.call_app_function('unlockDelKey', { key });
     },
+    async localsend_devices() {
+      const st = await a.callFns.localSendState().catch(e => ({ ok: false, error: e.message }));
+      return Object.assign({ ok: !!(st && st.started) }, st || {});
+    },
+    async localsend_send_files(targets, files) {
+      const t = Array.isArray(targets) ? targets : String(targets || '').split(',').map(s => s.trim()).filter(Boolean);
+      const f = Array.isArray(files) ? files : String(files || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      if (!t.length || !f.length) return { ok: false, error: 'Нужны targets ( fingerprint или имя устройства) и files (пути к файлам)' };
+      let st = await a.callFns.localSendState().catch(e => ({ ok: false, error: e.message }));
+      if (!st || !st.started) return { ok: false, error: 'LocalSend не запущен' + (st && st.error ? ': ' + st.error : '') };
+      let devs = st.devices || [];
+      if (!devs.length) {
+        // первый запуск: поиск в сети идёт в фоне — ждём до 7 секунд
+        await new Promise(r => setTimeout(r, 7000));
+        st = await a.callFns.localSendState().catch(() => st);
+        devs = (st && st.devices) || [];
+      }
+      if (!devs.length) return { ok: false, error: 'Устройства LocalSend не найдены в локальной сети' };
+      const fps = t.map(x => {
+        if (devs.some(d => d.fingerprint === x)) return x;
+        const d = devs.find(d => String(d.alias).toLowerCase() === String(x).toLowerCase());
+        return d ? d.fingerprint : x;
+      });
+      return await a.callFns.localSendSend({ targets: fps, files: f });
+    },
+    async localsend_respond(requestId, accept) {
+      const yes = accept === true || accept === 'true' || accept === 1 || accept === '1';
+      return await a.callFns.localSendRespond({ requestId: String(requestId || ''), accept: yes });
+    },
+    async usb_volumes(serial) {
+      return await a.callFns.usbVolumes({ serial });
+    },
     // самоописание возможностей программы для сторонних агентов
     async describe_capabilities() {
       return {
@@ -736,6 +768,8 @@ function logicTools() {
           unlock: 'unlock_device (разбудить+свайп+ввод сохранённого PIN+Enter), unlock_status, unlock_set, unlock_delete',
           apps: 'app_action (disable/enable/restore/uninstall/clear/clearCache/forceStop/run/phoneInfo), pkg_info, app_crashes, app_audit, find_packages, install_apk',
           files: 'pull_file, push_file, call_app_function(fsList/fsCat)',
+          localsend: 'localsend_devices, localsend_send_files, localsend_respond (обмен файлами по Wi-Fi через LocalSend protocol v2.2)',
+          usb: 'usb_volumes (тома USB/OTG на телефоне: состояние, ФС, метка, UUID)',
           system: 'get_app_state, get_logs, get_errors, set_setting, get_setting, get_task_list, cancel_task',
           control: 'connect_device, disconnect_device, agent/set-enabled, agent/stop'
         },
@@ -835,6 +869,10 @@ const TOOL_DEFS = [
   ['unlock_set', 'Сохранить PIN/пароль или графический ключ (type=pin|pattern) для устройства; шифруется Windows DPAPI', { pin: 'string', serial: 'string?', type: 'string?' }],
   ['unlock_delete', 'Удалить сохранённый пароль текущего/указанного устройства', { serial: 'string?' }],
   ['unlock_delkey', 'Удалить сохранённый пароль по ключу из unlock_list', { key: 'string' }],
+  ['localsend_devices', 'LocalSend: запустить службу и получить устройства рядом (alias, fingerprint, ip, port)', { }],
+  ['localsend_send_files', 'LocalSend: отправить файлы с ПК на устройства (targets — fingerprint или имя, files — пути)', { targets: 'string|string[]', files: 'string|string[]' }],
+  ['localsend_respond', 'LocalSend: принять или отклонить входящую передачу (requestId, accept)', { requestId: 'string', accept: 'boolean' }],
+  ['usb_volumes', 'USB/OTG-тома на телефоне: sm list-volumes и vold (состояние, ФС, метка, UUID)', { serial: 'string?' }],
   ['describe_capabilities', 'Самоописание: что умеет программа и этот MCP-сервер', { }]
 ];
 
@@ -867,6 +905,7 @@ async function dispatch(name, params) {
     pkg_info: ['pkg', 'serial'], app_crashes: ['pkg', 'serial', 'limit'], app_audit: ['pkg', 'serial'], find_packages: ['query', 'serial'], install_apk: ['path', 'serial'],
     pull_file: ['remote', 'serial'], push_file: ['local', 'remote', 'serial'], reboot_device: ['mode', 'serial'],
     unlock_device: ['serial', 'step', 'type'], unlock_status: ['serial'], unlock_list: [], unlock_set: ['pin', 'serial', 'type'], unlock_delete: ['serial'], unlock_delkey: ['key'],
+    localsend_devices: [], localsend_send_files: ['targets', 'files'], localsend_respond: ['requestId', 'accept'], usb_volumes: ['serial'],
     describe_capabilities: []
   };
   const order = AORDER[name] || ['p'];
@@ -900,7 +939,7 @@ function startServer() {
     if (req.method === 'GET' && url === '/mcp') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
-        ok: true, name: 'adb-wifi-connector-mcp', version: '3.0.0',
+        ok: true, name: 'adb-wifi-connector-mcp', version: '3.5.0',
         about: 'ADB Wi-Fi Коннектор — подключение Android по Wi-Fi/USB, файлы, приложения, трансляция, полный ADB-доступ.',
         transport: 'HTTP POST /mcp (JSON-RPC 2.0); GET /mcp — эта схема',
         enabled: state.enabled,
@@ -946,7 +985,7 @@ function startServer() {
           res.end(JSON.stringify(rpcOk(msg.id, {
             protocolVersion,
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: 'adb-wifi-connector-mcp', version: '3.0.0' },
+            serverInfo: { name: 'adb-wifi-connector-mcp', version: '3.5.0' },
             instructions: 'ADB Wi-Fi Коннектор: UI и полный ADB-доступ. serial можно не указывать. Включение: agent/set-enabled.'
           })));
           return;
@@ -1018,7 +1057,7 @@ function startServer() {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'mcp-endpoint.json'), JSON.stringify({
         name: 'adb-wifi-connector-mcp',
-        version: '3.0.0',
+        version: '3.5.0',
         description: 'ADB Wi-Fi Коннектор: подключение Android по Wi-Fi/USB, файлы, приложения, трансляция экрана, полный ADB-доступ (shell, скрытые настройки, установка/удаление, ввод, снимки экрана).',
         endpoint: 'http://127.0.0.1:' + PORT + '/mcp',
         schema: 'http://127.0.0.1:' + PORT + '/mcp/schema',

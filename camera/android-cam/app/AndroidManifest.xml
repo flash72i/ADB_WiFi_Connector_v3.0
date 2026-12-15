@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.officialdad.androidcam">
+    package="com.officialdad.androidcam"
+    android:versionCode="35"
+    android:versionName="3.5">
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -10,10 +12,23 @@
 
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
-    <application android:label="ADB Android" android:icon="@drawable/ic_launcher"
-        android:debuggable="true">
-        <!-- No activity. The host starts the services through `run-as`, so they stay
-             non-exported: no other app can start the camera or microphone. -->
+    <application android:label="@string/app_name" android:icon="@drawable/ic_launcher"
+        android:debuggable="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- Видимая иконка в лаунчере: пользователь открывает приложение и одной кнопкой
+             переходит на экран беспроводной отладки Android. Сервисы камеры/микрофона
+             по-прежнему стартует только host через adb и они не открывают Activity. -->
+        <activity
+            android:name=".MainActivity"
+            android:label="@string/app_name"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".CamService"
             android:label="Камера Android"

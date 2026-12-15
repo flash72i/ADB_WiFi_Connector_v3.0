@@ -6,6 +6,7 @@
 <title>ADB Wi-Fi Коннектор</title>
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="theme-v3.css">
+<link rel="stylesheet" href="localsend.css">
 </head>
 <body data-theme="dark">
 
@@ -39,6 +40,7 @@
     <button class="rail-item" data-page="apk"><span class="rail-ico">&#128242;</span><span>Установка APK</span></button>
     <button class="rail-item" data-page="camera"><span class="rail-ico">&#128247;</span><span>Веб-камера</span></button>
     <button class="rail-item" data-page="mic"><span class="rail-ico">&#127908;</span><span>Микрофон</span></button>
+    <button class="rail-item" data-page="localsend"><span class="rail-ico"><img src="localsend-logo-white.png" class="ls-rail-ico" alt=""></span><span>LocalSend</span></button>
     <button class="rail-item" data-page="settings"><span class="rail-ico">&#9881;</span><span>Настройки</span></button>
     <div class="rail-spacer"></div>
     <!-- мини-плеер всегда на виду ПОД разделом и НАД полоской статуса; пока музыки нет — неактивен -->
@@ -71,7 +73,10 @@
     </div>
     <div class="rail-status" id="adb-status">&#8230;</div>
     <div class="rail-bottom-row">
-      <div class="rail-author" data-tip="Автор программы">Автор: Рэйф_72</div>
+      <div class="rail-meta">
+        <div class="rail-author" data-tip="Автор программы">Автор: Рэйф_72</div>
+        <div class="rail-version" id="rail-version" data-tip="Версия приложения">Версия …</div>
+      </div>
       <button class="rail-theme" id="btn-theme-toggle" type="button" title="Переключить тему"><span id="theme-icon">☾</span></button>
     </div>
   </nav>
@@ -391,7 +396,7 @@
           <button class="btn btn-text" id="btn-fs-back" data-tip="Вернуться в предыдущую папку" disabled>&#8592; Назад</button>
           <button class="btn btn-text" id="btn-fs-fwd" data-tip="Вернуться вперёд (боковая кнопка мыши)" disabled>&#8594;</button>
           <button class="btn btn-text" id="btn-fs-up" data-tip="На уровень вверх">&#8593;</button>
-          <button class="btn btn-text" id="btn-fs-refresh" data-tip="Обновить">&#8635;</button>
+          <button class="btn btn-text" id="btn-fs-refresh" data-tip="Обновить список файлов и флешек. Данные на телефоне и флешках не изменяются.">&#8635;</button>
         </div>
       </div>
       <div class="muted small" id="fs-crumb" style="margin:-8px 0 8px"></div>
@@ -461,7 +466,7 @@
         <div class="fs-clipbar hidden" id="fs-batch">
           <span class="muted small" id="fs-batch-text">Отмечено: 0</span>
           <span class="grow"></span>
-          <button class="btn btn-tonal btn-sm" id="btn-fs-batch-get" data-tip="Скачать отмеченные файлы на компьютер">Скачать</button>
+          <button class="btn btn-tonal btn-sm" id="btn-fs-batch-get" data-tip="Скачать отмеченные файлы в выбранную папку (один диалог на все)">Скачать</button>
           <button class="btn btn-tonal btn-sm" id="btn-fs-batch-copy" data-tip="Скопировать отмеченные в буфер обмена">Копировать</button>
           <button class="btn btn-tonal btn-sm" id="btn-fs-batch-cut" data-tip="Вырезать отмеченные в буфер обмена">Вырезать</button>
           <button class="btn btn-tonal btn-sm" id="btn-fs-batch-phone" data-tip="Передать отмеченные файлы на другое подключённое устройство напрямую по Wi-Fi">Отправить</button>
@@ -706,6 +711,135 @@
       </div>
     </section>
 
+    <!-- ================= СТРАНИЦА: LOCALSEND ================= -->
+    <section class="page" id="page-localsend">
+      <div class="page-head">
+        <h1>LocalSend</h1>
+        <div class="ls-head-right">
+          <span class="ls-brand">ADB Wi-Fi Коннектор</span>
+          <button class="btn btn-tonal btn-sm ls-history-btn" id="ls-history-btn" type="button" data-tip="История отправленных и принятых файлов">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>
+            <span>История</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="ls-hero card">
+        <div class="ls-hero-left">
+          <div class="ls-logo"><img src="localsend-logo.png" class="ls-logo-img" alt="LocalSend"></div>
+          <div>
+            <div class="ls-hero-title">Быстрая передача файлов по локальной сети</div>
+            <div class="ls-hero-sub">Совместимо с LocalSend на Android, iPhone, Windows, macOS и Linux</div>
+          </div>
+        </div>
+        <div class="ls-hero-right">
+          <span class="ls-status-dot" id="ls-dot"></span>
+          <span id="ls-status">Запуск…</span>
+        </div>
+      </div>
+
+      <div class="ls-grid">
+        <aside class="card ls-side">
+          <div class="ls-side-title">Этот компьютер</div>
+          <div class="ls-self-card">
+            <div class="ls-self-name" id="ls-self-alias">ADB Wi-Fi Коннектор</div>
+            <div class="ls-self-addr" id="ls-self-addr">Получаю адрес…</div>
+            <div class="ls-dir-row">
+              <div class="ls-self-dir">Сохранять в: <span id="ls-dir">…</span></div>
+              <button class="btn btn-tonal btn-sm ls-dir-btn" id="ls-pick-dir-btn" type="button" data-tip="Выбрать папку для сохранения принятых файлов (по умолчанию — Загрузки пользователя)">Выбрать…</button>
+            </div>
+          </div>
+          <div class="ls-actions">
+            <button class="btn btn-tonal btn-sm" id="ls-refresh-btn">&#8635; Обновить</button>
+            <label class="ls-check"><input type="checkbox" id="ls-visible" checked><span>Видим для устройств</span></label>
+          </div>
+          <div class="ls-actions">
+            <label class="ls-check ls-check-wide"><input type="checkbox" id="ls-auto-accept" checked><span>Принимать файлы без подтверждения</span></label>
+          </div>
+          <div class="ls-section-row">
+            <span>Устройства рядом</span>
+            <span class="ls-badge" id="ls-device-count">0</span>
+          </div>
+          <div id="ls-devices" class="ls-devices">
+            <div class="ls-empty">Ищу устройства в локальной сети…</div>
+          </div>
+        </aside>
+
+        <div class="ls-main-col">
+          <div class="card ls-main-card">
+            <div class="ls-main-head">
+              <div>
+                <div class="ls-main-title">Отправить</div>
+                <div class="muted small">Выберите получателя слева, затем добавьте файлы, папку, текст или содержимое буфера</div>
+              </div>
+              <button class="btn btn-tonal btn-sm" id="ls-clear-files" style="display:none">Очистить</button>
+            </div>
+
+            <div class="ls-drop" id="ls-drop">
+              <div class="ls-drop-icon">&#128228;</div>
+              <div class="ls-drop-title">Перетащите файлы сюда</div>
+              <div class="ls-drop-sub">или выберите, что отправить</div>
+              <div class="ls-drop-actions">
+                <button class="btn primary btn-sm" id="ls-pick-btn" type="button">Файлы</button>
+                <button class="btn btn-tonal btn-sm" id="ls-pick-folder-btn" type="button">Папка</button>
+                <button class="btn btn-tonal btn-sm" id="ls-add-text-btn" type="button">Текст…</button>
+                <button class="btn btn-tonal btn-sm" id="ls-clipboard-btn" type="button">Из буфера</button>
+              </div>
+              <input type="file" id="ls-file-input" multiple style="display:none">
+            </div>
+
+            <div class="ls-queue" id="ls-queue"></div>
+
+            <div class="ls-send-row">
+              <div class="ls-target-info" id="ls-target-info">Получатель не выбран — отметьте устройство в списке слева</div>
+              <button class="btn primary" id="ls-send-btn" disabled>Отправить</button>
+            </div>
+
+            <div class="ls-progress-box hidden" id="ls-progress-box">
+              <div class="ls-progress-top">
+                <span id="ls-progress-label">Подготовка…</span>
+                <span id="ls-progress-pct">0%</span>
+              </div>
+              <div class="ls-progress"><div class="ls-progress-bar" id="ls-progress-bar"></div></div>
+            </div>
+          </div>
+
+          <div class="card ls-recv-card hidden" id="ls-incoming">
+            <div class="ls-incoming-head">
+              <div class="ls-incoming-ico">&#128229;</div>
+              <div class="grow">
+                <div class="ls-incoming-title">Входящая передача</div>
+                <div class="muted small" id="ls-incoming-from">…</div>
+              </div>
+              <div class="ls-countdown" id="ls-incoming-timer">60 с</div>
+            </div>
+            <div id="ls-incoming-files" class="ls-incoming-files"></div>
+            <div class="ls-incoming-actions">
+              <button class="btn primary btn-sm" id="ls-accept-btn">Принять</button>
+              <button class="btn btn-tonal btn-sm" id="ls-decline-btn">Отклонить</button>
+            </div>
+          </div>
+
+          <div class="card ls-received-card hidden" id="ls-received">
+            <div class="ls-received-head">
+              <div class="ls-received-ico">&#9989;</div>
+              <div class="grow">
+                <div class="ls-received-title">Файлы получены</div>
+                <div class="muted small" id="ls-received-info"></div>
+              </div>
+              <button class="btn btn-tonal btn-sm" id="ls-open-folder-btn">Открыть папку</button>
+            </div>
+            <div id="ls-received-files" class="ls-received-files"></div>
+          </div>
+
+          <div class="card ls-log-card">
+            <div class="ls-log-title">Журнал</div>
+            <pre id="ls-log" class="ls-log"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ================= СТРАНИЦА: НАСТРОЙКИ ================= -->
     <section class="page" id="page-settings">
       <div class="page-head"><h1>Настройки</h1></div>
@@ -743,17 +877,17 @@
       </div>
 
       <div class="card">
-        <h3>Иконки приложений в Проводнике</h3>
-        <p class="muted small">Показывать настоящую иконку приложения для файлов <b>.apk, .aab, .xapk, .apkm, .apks, .apkv, .obb</b> — вместо общего значка программы. Установка один раз требует подтверждения администратора Windows (UAC) и перезапуска Проводника.</p>
+        <h3>Иконки, подсказки и меню APK в Проводнике</h3>
+        <p class="muted small">Для файлов <b>.apk, .aab, .xapk, .apkm, .apks, .apkv, .obb</b>: настоящая иконка приложения, подсказка при наведении (название, пакет, версия) и пункты контекстного меню (в т.ч. «Переименовать» в оригинальное имя вида Название_Версия). Установка один раз требует подтверждения администратора Windows (UAC) и перезапуска Проводника.</p>
         <label class="switch-row">
-          <span>Показывать иконки приложений в Проводнике</span>
+          <span>Показывать иконки, подсказки и меню APK в Проводнике</span>
           <label class="switch"><input type="checkbox" id="set-shellext"><span class="slider"></span></label>
         </label>
         <div class="muted small" id="shellext-status" style="margin:6px 0;min-height:18px"></div>
         <div class="row">
           <button class="btn btn-text btn-sm" id="btn-shellext-restart" data-tip="Закрывает окна Проводника и запускает его заново, чтобы значки обновились сразу">Перезапустить Проводник</button>
         </div>
-        <p class="muted small">Компонент: apkshellext (MIT), libwebp 1.5.0 (BSD). Только 64-битный Проводник. Удаление вернёт общий значок.</p>
+        <p class="muted small">Компонент: apkshellext (MIT), libwebp 1.5.0 (BSD). Только 64-битный Проводник. Удаление вернёт общий значок и уберёт подсказку/меню.</p>
       </div>
 
       <div class="card">
@@ -1018,6 +1152,10 @@
   <div class="dialog narrow">
     <div class="dialog-head"><h2 id="fsm-title">Переместить в…</h2><button class="dlg-x" data-close="dlg-fsmove">&#x2715;</button></div>
     <p class="muted small" id="fsm-sub"></p>
+    <div class="fsm-vol-row">
+      <span class="muted small">Куда:</span>
+      <div class="chips" id="fsm-vols"></div>
+    </div>
     <div class="row">
       <input type="text" id="fsm-path" class="grow mono" spellcheck="false" placeholder="/sdcard/Download">
       <button class="btn btn-text btn-sm" id="btn-fsm-up" data-tip="На уровень вверх">&#8593;</button>
@@ -1031,48 +1169,46 @@
   </div>
 </div>
 
-<!-- ===== Диалог — инструменты USB/OTG-накопителя (формат, метка, ошибки, фейк-память) ==== -->
+<!-- ===== Диалог — инструменты USB/OTG-накопителя (формат, метка, проверка ошибок) ==== -->
 <div class="overlay hidden" id="dlg-usbtools">
-  <div class="dialog narrow">
+  <div class="dialog usb-dialog">
     <div class="dialog-head"><h2>&#128190; Инструменты флешки</h2><button class="dlg-x" data-close="dlg-usbtools">&#x2715;</button></div>
-    <div class="muted small mono" id="usb-info" style="word-break:break-all">Читаю данные тома…</div>
-    <div class="row" style="margin-top:10px">
+    <div class="row" style="margin-top:6px">
       <label class="field grow">
         <span>Флешка</span>
-        <select id="usb-vol-select" class="select" data-tip="Выберите том, с которым работают инструменты"></select>
+        <select id="usb-vol-select" class="select" data-tip="Выберите флешку или карту памяти. В списке сначала показывается метка тома, а если её нет — UUID тома."></select>
       </label>
+      <button class="btn btn-tonal btn-sm" id="btn-usb-refresh" style="align-self:flex-end" data-tip="Обновить список флешек и сведения о выбранной: название, файловая система, объём, занято и свободно. Данные на флешке не изменяются.">&#8635; Обновить</button>
     </div>
-    <p class="muted small" id="usb-desc" style="margin:8px 0">Инструменты работают с выбранной флешкой: проверка ошибок, безопасное извлечение, метка и форматирование. «Проверить и исправить» не удаляет файлы; «Сменить метку» и «Форматировать» стирают данные. Проверка памяти записывает тестовые блоки.</p>
-    <div class="row" style="margin-top:12px;flex-wrap:wrap">
-      <button class="btn btn-tonal btn-sm" id="btn-usb-refresh">&#8635; Обновить</button>
-      <button class="btn btn-tonal btn-sm" id="btn-usb-check" data-tip="Проверить ФС и постараться ИСПРАВИТЬ без удаления файлов (fsck, если есть на устройстве; иначе — перемонтирование)">Проверить и исправить</button>
-      <button class="btn btn-tonal btn-sm" id="btn-usb-eject" data-tip="Безопасно отключить флешку от телефона">Извлечь</button>
+    <div class="card" id="usb-info" style="margin-top:10px;background:var(--surface-2)"><div class="muted small">Читаю данные тома…</div></div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="btn btn-tonal btn-sm" id="btn-usb-check" data-tip="Проверить файловую систему встроенными средствами Android (fsck). Android выполняет проверку при подключении, поэтому флешка на несколько секунд отключится и снова подключится. Данные не стираются.">Проверить файловую систему</button>
+      <button class="btn btn-tonal btn-sm" id="btn-usb-eject" data-tip="Безопасно отключить флешку от телефона, чтобы её можно было вынуть.">Извлечь</button>
     </div>
     <div class="row" style="margin-top:10px;flex-wrap:wrap">
-      <input type="text" id="usb-label" class="input-sm" placeholder="Метка тома" maxlength="11" spellcheck="false">
-      <button class="btn btn-tonal btn-sm" id="btn-usb-label" data-tip="Изменить метку тома (ФС будет пересоздана — данные стираются!)">Сменить метку</button>
-      <button class="btn chip-danger btn-sm" id="btn-usb-format" data-tip="ПОЛНОЕ форматирование флешки (все данные стираются)">Форматировать</button>
+      <input type="text" id="usb-label" class="input-sm" placeholder="Название (метка) флешки" maxlength="32" spellcheck="false" data-tip="Метка тома: FAT32/exFAT — до 11 символов, NTFS — до 32, ext4 — до 16 байт. Для смены нужен root-доступ на телефоне.">
+      <button class="btn btn-tonal btn-sm" id="btn-usb-label" data-tip="Сменить метку тома без форматирования. Если телефон рутирован, появится запрос root-доступа (Magisk/KernelSU); без root программа ничего не изменит и покажет пояснение.">Сменить метку</button>
+      <button class="btn chip-danger btn-sm" id="btn-usb-format" data-tip="Форматирование флешки: откроется окно с объёмом и файловой системой. Все данные на флешке будут удалены!">Форматировать…</button>
     </div>
-    <div class="card" style="margin-top:12px;background:var(--surface-2)">
-      <b style="font-size:13px">&#128269; Проверка на ФЕЙКОВУЮ память</b>
-      <p class="muted small" style="margin:6px 0">Китайские флешки пишут «32 ГБ», а реальных там 16 — всё, что
-      записано дальше, «заворачивается» и затирает начало. Проверка зальёт флешку блоками с маркерами,
-      прочитает их назад и назовёт РЕАЛЬНЫЙ объём. Занимает минуты — зависит от объёма и скорости.</p>
-      <div class="row">
-        <select id="usb-fake-blk" class="select" data-tip="Размер блока: крупный — быстрее, мелкий — точнее">
-          <option value="512">Грубо (блок 512 МБ — быстро)</option>
-          <option value="64" selected>Стандарт (блок 64 МБ)</option>
-          <option value="16">Точно (блок 16 МБ — медленно)</option>
-        </select>
-        <button class="btn btn-filled btn-sm" id="btn-usb-fake">Проверить память</button>
-        <button class="btn btn-text btn-sm hidden" id="btn-usb-fake-cancel">Остановить</button>
-      </div>
-      <div class="progress hidden" id="usb-fake-progress" style="margin-top:8px"><div class="progress-bar" id="usb-fake-bar"></div></div>
-      <div class="muted small" id="usb-fake-status" style="margin-top:6px;min-height:16px"></div>
-    </div>
-    <pre id="usb-log" class="console short" style="margin-top:10px"></pre>
+    <div id="usb-result" class="usb-result hidden"></div>
+    <div class="usb-log-title">Журнал операций</div>
+    <pre id="usb-log" class="console short" style="margin-top:4px"></pre>
     <div class="dialog-foot">
       <button class="btn btn-text" data-close="dlg-usbtools">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Диалог — форматирование флешки (как в Windows 11) ===== -->
+<div class="overlay hidden" id="dlg-usbformat">
+  <div class="dialog usbfmt-dialog">
+    <div class="dialog-head"><h2>&#128190; Форматирование флешки</h2><button class="dlg-x" data-close="dlg-usbformat">&#x2715;</button></div>
+    <div class="card" id="usbformat-info" style="background:var(--surface-2)"></div>
+    <div class="card" id="usbformat-fs" style="margin-top:10px;background:var(--surface-2)"></div>
+    <p class="muted small" style="margin:10px 0;color:var(--warn)">⚠ Все данные на флешке будут безвозвратно удалены. Не выдёргивайте флешку во время форматирования.</p>
+    <div class="dialog-foot">
+      <button class="btn chip-danger" id="btn-usbformat-go">Форматировать</button>
+      <button class="btn btn-text" data-close="dlg-usbformat">Отмена</button>
     </div>
   </div>
 </div>
@@ -1250,6 +1386,31 @@
     <div class="mono" id="fs-drop-dir"></div>
   </div>
 </div>
+<!-- ===== Диалог: отправить текст через LocalSend ===== -->
+<div class="overlay hidden" id="dlg-ls-text">
+  <div class="dialog" style="width:500px">
+    <div class="dialog-head"><h2>&#128172; Отправить текст</h2><button class="dlg-x" data-close="dlg-ls-text">&#x2715;</button></div>
+    <div class="muted small" style="margin-bottom:8px">Текст придёт на устройство LocalSend как сообщение (файл .txt с предпросмотром).</div>
+    <textarea id="ls-text-input" class="input-sm ls-textarea" rows="6" placeholder="Введите или вставьте текст…" spellcheck="false"></textarea>
+    <div class="dialog-foot" style="margin-top:12px">
+      <button class="btn primary" id="ls-text-add" type="button">Добавить в отправку</button>
+      <button class="btn btn-text" data-close="dlg-ls-text">Отмена</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Диалог: история LocalSend ===== -->
+<div class="overlay hidden" id="dlg-ls-history">
+  <div class="dialog" style="width:640px">
+    <div class="dialog-head"><h2>&#128337; История LocalSend</h2><button class="dlg-x" data-close="dlg-ls-history">&#x2715;</button></div>
+    <div class="muted small" style="margin-bottom:8px">Отправленные и принятые файлы и сообщения. Хранится последние 100 записей.</div>
+    <div id="ls-history-list" class="ls-history-list"></div>
+    <div class="dialog-foot" style="margin-top:12px">
+      <button class="btn btn-text" data-close="dlg-ls-history">Закрыть</button>
+    </div>
+  </div>
+</div>
+
 <div id="snackbar" class="snackbar hidden"></div>
 <script src="lib/qrcode.js"></script>
 <script src="fsicons.js"></script>
@@ -1261,6 +1422,7 @@
 <script src="drivers.js"></script>
   <script src="mic.js"></script>
   <script src="sysmic.js"></script>
+  <script src="localsend.js"></script>
 </body>
 </html>
 

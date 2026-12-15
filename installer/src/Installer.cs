@@ -260,7 +260,7 @@ namespace AdbWifiSetup
                 using (RegistryKey k = Registry.LocalMachine.CreateSubKey(UNINST_KEY))
                 {
                     k.SetValue("DisplayName", APP_NAME);
-                    k.SetValue("DisplayVersion", "3.0");
+                    k.SetValue("DisplayVersion", "3.5");
                     k.SetValue("Publisher", "ADB Toolchain Devs");
                     k.SetValue("InstallLocation", target);
                     k.SetValue("DisplayIcon", exe);
@@ -557,7 +557,7 @@ namespace AdbWifiSetup
 
             Txt(g, APP_NAME, 34, 9, 260, 22, fTitle, Color.FromArgb(198, 212, 227));
             float tw = Measure(g, APP_NAME, fTitle);
-            Txt(g, "v3.0-setup", 34 + tw + 8, 9.5f, 140, 22, fVersion, Color.FromArgb(88, 104, 121));
+            Txt(g, "v3.5-setup", 34 + tw + 8, 9.5f, 140, 22, fVersion, Color.FromArgb(88, 104, 121));
 
             string[] ids = { "min", "max", "close" };
             for (int i = 0; i < 3; i++)
@@ -1083,7 +1083,7 @@ namespace AdbWifiSetup
 
             using (Pen p = new Pen(Color.FromArgb(12, 255, 255, 255))) g.DrawLine(p, 0, 664, W, 664);
 
-            Txt(g, "v3.0", 20, 671, 50, 15, fStatus, Color.FromArgb(107, 125, 143));
+            Txt(g, "v3.5", 20, 671, 50, 15, fStatus, Color.FromArgb(107, 125, 143));
             Txt(g, "|", 58, 671, 10, 15, fStatus, Color.FromArgb(47, 60, 73));
             Txt(g, "x64 Architecture", 70, 671, 120, 15, fStatus, Color.FromArgb(75, 89, 103));
             Txt(g, "|", 186, 671, 10, 15, fStatus, Color.FromArgb(47, 60, 73));

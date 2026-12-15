@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ADB Wi-Fi Коннектор</string>
+    <string name="main_subtitle">Отладка Android по USB и Wi-Fi</string>
+    <string name="btn_add">Открыть параметры разработчика</string>
+    <string name="main_hint">Откроет экран «Для разработчиков»: здесь есть отладка по USB и по Wi-Fi</string>
+    <string name="main_footer">ADB Wi-Fi Коннектор · версия 3.5</string>
+</resources>

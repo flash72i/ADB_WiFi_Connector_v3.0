@@ -1,4 +1,4 @@
-# MCP-сервер «ADB Wi-Fi Коннектор» (v2.11)
+# MCP-сервер «ADB Wi-Fi Коннектор» (v3.5)
 
 Встроенный MCP-сервер для ИИ-агента. Даёт агенту два режима управления программой:
 **визуальный** (интерфейс) и **прямой** (логика + полный доступ к устройству), без участия человека.
@@ -72,8 +72,13 @@ Cursor, OpenCode и т.п.) может найти программу по это
 | `set_setting` / `get_setting` | настройки (белый список ключей) |
 | `connect_device` / `disconnect_device` | подключение/отключение устройства |
 | `execute_device_action` | действие с телефоном (обёртка над функциями) |
+| `localsend_devices` | LocalSend: запустить службу и показать устройства рядом (alias, fingerprint, ip, port) |
+| `localsend_send_files` | LocalSend: отправить файлы с ПК на устройства (`targets`, `files`) |
+| `localsend_respond` | LocalSend: принять/отклонить входящую передачу (`requestId`, `accept`) |
+| `usb_volumes` | USB/OTG-тома телефона: `sm list-volumes` и `vold` (состояние, ФС, метка, UUID) |
 
-Доступные функции (`call_app_function`): `adbDevices`, `adbConnect`, `adbDisconnect`,
+Доступные функции (`call_app_function`): `localSendState`, `localSendSend`, `localSendRespond`, `usbVolumes`,
+`adbDevices`, `adbConnect`, `adbDisconnect`,
 `adbPing`, `appsList`, `appsRun`, `appsAction`, `fsList`, `fsCat`, `procsList`,
 `procsKill`, `devFull`, `logcat`, `settingsGet`, `usbRestart`, `mirror`,
 `adbShell`, `adbRaw`, `settingsCmd`, `settingsList`, `inputTap`, `inputSwipe`,
